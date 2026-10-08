@@ -1,0 +1,2 @@
+# Rime custom phrases
+# Personal entries are kept in the local user profile and can be restored through sync.
