@@ -1,0 +1,14 @@
+# Rime dictionary
+# encoding: utf-8
+#
+# 由 src/build-support/gen-mixed-tokens.ps1 生成，请勿手工编辑。
+# 内容：英文白名单（来自 custom_phrase.txt）+ 含数字型号。
+# 作用：让这些词能像音节一样参与 Rime 造句。
+---
+name: mixed_tokens
+version: "1.0"
+sort: by_weight
+...
+
+ESP32	esp32	100000
+STM32	stm32	100000
