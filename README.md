@@ -6,16 +6,51 @@ Color-P 是一个个人定制的 Windows 中文输入法发行版：以 [Weasel 
 
 | | |
 |---|---|
-| 当前版本 | `0.1.3` |
+| 当前版本 | `0.1.4` |
 | 上游版本 | Weasel `0.17.4` / librime `1.13.1` |
-| 安装包 | `Color-P-Setup-0.1.3.exe`（约 27 MB，离线） |
+| 安装包 | `Color-P-Setup-0.1.4.exe`（约 27 MB，离线） |
 | 许可证 | GPL-3.0（代码）· 皮肤素材版权归原作者 |
 
-**目录**
+## 目录
 
-[定制范围](#定制范围) · [功能](#功能) · [实现要点](#实现要点) · [安装](#安装) · [使用](#使用) · [配置与词条](#配置与词条) · [项目结构](#项目结构) · [构建](#构建) · [测试](#测试) · [扩展](#扩展) · [版本与发布](#版本与发布) · [已知限制](#已知限制) · [致谢与许可](#致谢与许可)
+**按意图查找**
 
-## 定制范围
+| 我想… | 看这里 |
+|---|---|
+| 装上并开始打字 | [快速开始](#快速开始) → [安装](#安装) |
+| 和原版小狼毫有什么区别 | [这个项目改了什么](#这个项目改了什么) |
+| 查某个按键干什么 | [使用 · 按键总表](#按键总表) |
+| 输入数字、型号、英文、符号 | [功能](#功能) |
+| 用计算器 | [功能 · 计算器](#计算器) |
+| 加自己的词 | [配置与词条](#配置与词条) → [扩展 · 词条](#词条) |
+| 排查「为什么不出候选」 | [已知限制](#已知限制) |
+| 自己编译、跑测试 | [构建与测试](#构建与测试) |
+| 了解实现原理 | [实现要点](#实现要点) |
+| 发一个版本 | [版本与发布](#版本与发布) |
+
+**全部章节**
+
+使用向：[快速开始](#快速开始) · [这个项目改了什么](#这个项目改了什么) · [功能](#功能) · [安装](#安装) · [使用](#使用) · [配置与词条](#配置与词条) · [已知限制](#已知限制)
+
+开发向：[实现要点](#实现要点) · [构建与测试](#构建与测试) · [项目结构](#项目结构) · [扩展](#扩展) · [版本与发布](#版本与发布)
+
+其它：[致谢与许可](#致谢与许可)
+
+## 快速开始
+
+1. 从 [Releases](https://github.com/TangSong777/Color-P/releases/latest) 下载 `Color-P-Setup-0.1.4.exe`，右键**以管理员身份运行**
+2. 装完**重启一次**（TSF 需要重新注册）
+3. 语言列表选择「小狼毫 / Color-P」，随便打一句：
+
+   ```
+   nihao        →  你好
+   esp32bistm32haoyong  →  ESP32比STM32好用
+   chat         →  ChatGPT
+   ```
+
+更细的安装选项见 [安装](#安装)，全部按键见 [按键总表](#按键总表)。
+
+## 这个项目改了什么
 
 读懂本项目，先分清哪些是上游的、哪些是本项目的：
 
@@ -96,13 +131,31 @@ arduinoqishiyejiunayang              →  Arduino其实也就那样
 |---|---|---|
 | 纯英文单词 | `table_translator@melt_eng` | 已移除。`hello` → 合理了哦，不出英文 |
 | 中英混排词 | `table_translator@cn_en` | 保留。词库 1001 条全部含中文（`X光`、`T恤`、`红Buff`） |
-| 指定名词 | `custom_phrase` + `custom_phrase_complete` | 77 个白名单词，精确命中 + 前缀补全 |
+| 指定名词 | `custom_phrase` + `custom_phrase_complete` | 80 个白名单词，精确命中 + 前缀补全 |
 
 白名单为科技厂商、开发工具、语言与常用软件，按规范大小写写入，**用小写编码输入**。完整清单（编码、分类、是否参与造句）见 **[自定义字词总表](docs/CUSTOM-WORDS.md)**。
 
 编码遵循两条约束：不含空格（`visualstudio`、`platformio`）；含数字的词去掉数字作编码（`stmcubemx`），因为主键盘数字是选词键。
 
 前缀补全拆成两个翻译器，是为了避免高权重补全挤占单字母输入：`custom_phrase` 权重 99、关闭补全，负责精确码；`custom_phrase_complete` 权重 0.9、开启补全，负责 `chat` → `ChatGPT`。
+
+### 计算器
+
+`cC` 后接**小键盘**数字与运算符，结果作为候选直接上屏：
+
+```
+cC 1 2 * 3        →  12*3=36
+cC 2 + 2          →  2+2=4
+cC 1 . 5 * 4      →  1.5*4=6.0
+cC 1 0 0 / 4      →  100/4=25.0
+```
+
+| 要点 | 说明 |
+|---|---|
+| 只认小键盘 | `KP_0`–`KP_9`、`KP_Add`、`KP_Subtract`、`KP_Multiply`、`KP_Divide`、`KP_Decimal` |
+| 主键盘数字仍是选词键 | 计算器模式下也不改变，`cC12` 之后按 `1`/`2` 仍是在选候选 |
+| 主键盘运算符不参与 | 仍按字面量/标点处理，不会进入算式 |
+| 支持括号与优先级 | `12*3+4` 按先乘后加求值 |
 
 ### 退格三档
 
@@ -119,7 +172,156 @@ arduinoqishiyejiunayang              →  Arduino其实也就那样
 | 切走输入法时保留面板，切回只重建窗口 | 避免每次切回都重新解码皮肤与字体（实测 220 ms，换页后可达 0.5–2 s） |
 | 未取得光标锚点前不显示 | 避免窗口先在屏幕原点闪一下 |
 | 切回小狼毫必定是中文 | 避免残留英文状态 |
-| 光标移开即终止会话 | 避免出现「Rime 仍在组合、TSF 已无组合」的中间态 |
+| 光标移开即终止会话 | 避免出现「Rime 仍在组合、TSF 已无组合」的中间态，也避免切回输入框时旧候选框复现 |
+
+## 安装
+
+### 安装包
+
+从 [Releases](https://github.com/TangSong777/Color-P/releases/latest) 下载 `Color-P-Setup-0.1.4.exe`，右键以管理员身份运行。
+
+安装器依次完成：
+
+1. 运行内嵌的小狼毫官方安装器，注册文本服务与卸载项
+2. 覆盖本项目编译的输入法本体
+3. 部署皮肤到 `C:\ProgramData\ColorPWeasel\Color-P`
+4. 写入雾凇拼音数据、配色与按键配置到 Rime 用户目录
+5. 安装小键盘混合输入的 Lua 处理器
+6. 重新部署，使配置与皮肤生效
+
+装完**重启一次**，在语言列表选择「小狼毫 / Color-P」。
+
+静默安装（需在已提权终端中运行）：
+
+```powershell
+Color-P-Setup-0.1.4.exe /SILENT /NORESTART /SUPPRESSMSGBOXES
+```
+
+安装包不依赖外部组件：Boost 静态链接，`rime.dll` 与 `WinSparkle.dll` 随包提供，上游安装器内嵌。
+
+### 安装布局
+
+| 内容 | 位置 |
+|---|---|
+| 输入法本体 | `C:\Program Files\Rime\weasel-0.17.4` |
+| 皮肤 | `C:\ProgramData\ColorPWeasel\Color-P` |
+| Rime 配置与词库 | 用户目录（默认 `%APPDATA%\Rime`） |
+
+皮肤放在 `ProgramData` 而非 `Program Files`，是因为 Windows Search 等 AppContainer 宿主无法读取后者，会导致资源管理器中没有候选窗外观。
+
+若系统已装小狼毫且路径不同，安装器会提示先卸载旧版，否则语言列表会出现两个同名输入法。
+
+卸载通过「设置 → 应用」或安装目录下的卸载程序完成：它会先调用小狼毫自带卸载器注销文本服务，再删除文件。
+
+### 手动部署
+
+已有小狼毫、只需更换皮肤与配置时：
+
+1. 复制 `assets/Color-P/` 到固定目录，例如 `C:\ProgramData\ColorPWeasel\Color-P`
+2. 复制 `rime-config/` 下的文件到 Rime 用户目录（托盘菜单「用户文件夹」）
+3. 复制 `rime-config/lua/keypad_input.lua` 到用户目录的 `lua\` 子目录
+4. 确认 `weasel.custom.yaml` 的 `style/ssf_skin` 指向第 1 步目录
+5. 托盘菜单 →「重新部署」
+
+> 词库数据（`cn_dicts/`、`en_dicts/`）与 `rime_ice.dict.yaml` 来自 rime-ice，随安装包分发，不在 `rime-config/` 内。手动部署时需要自行准备；若要大字表，需在 `import_tables` 中启用 `cn_dicts/41448`。
+
+## 使用
+
+### 按键总表
+
+| 操作 | 效果 |
+|---|---|
+| `Shift`（输入框内短按） | 切换中英文（引擎内置行为） |
+| 主键盘 `1`–`5`（当前页可见编号） | 选词；`6`–`9`、`0` 不参与选词 |
+| `=` 有候选时 / `-` 已翻页时 | 下一页 / 上一页 |
+| `-` 仍在第 1 页 | 输入 `-`，参与造句 |
+| `Shift+-`（组合中） | 输入单个 `_`（ASCII），参与造句 |
+| `Shift+-`（未组合） | 输出中文标点 `——` |
+| `Enter` | 提交原始拼写（混合态为字母 + 数字 + 符号） |
+| `BackSpace` / `Shift+BackSpace` / `Ctrl+BackSpace` | 删字符 / 删音节 / 清空候选框 |
+| 小键盘 `KP_0`–`KP_9` | 输入数字，参与拼写与造句 |
+| 小键盘 `+ - * /` | 按原义进入输入串 |
+| 小键盘 `KP_Decimal` | 输出 ASCII `.` |
+| `cC` + 小键盘数字/运算符 | 计算器，结果作为候选 |
+| 英文白名单（小写） | `chatgpt`、`cpu`、`vscode`；支持前缀 `chat` → `ChatGPT` |
+| 语言栏左键 / 右键 | 状态指示 / 打开菜单 |
+
+英文词条**必须小写输入**：大写走方案的「大写字母造词」通道（`zuogeDNAjiance` → 做个DNA检测）。
+
+### 输入示例
+
+```
+nihao                        →  你好
+nihao-woshiyanghanlin        →  你好-我是示例词条
+nihao_woshiyanghanlin        →  你好_我是示例词条
+esp32bistm32haoyong          →  ESP32比STM32好用
+chat                         →  ChatGPT（前缀补全）
+markdownqishiyejiunayang     →  Markdown其实也就那样
+cC 1 0 0 / 4                 →  100/4=25.0（小键盘）
+zuogeDNAjiance               →  做个DNA检测（大写造词）
+```
+
+## 配置与词条
+
+### 配置职责
+
+| 文件 | 职责 |
+|---|---|
+| `weasel.custom.yaml` | 启用 SSF 后端、配色、布局、字体 |
+| `default.custom.yaml` | 方案列表与全局快捷键 |
+| `rime_ice.custom.yaml` | 处理器/翻译器覆盖、按键绑定、英文分层、时间戳禁用、`speller/alphabet` |
+| `custom_phrase.txt` | 英文白名单与中文短码（`词条<Tab>编码`） |
+| `mixed_tokens.dict.yaml` | 可参与造句的词条（由白名单脚本派生） |
+| `numeric.dict.yaml` | 0–99999 数字词条（脚本生成） |
+| `rime_ice.dict.yaml` | 词库挂载表，含大字表与上述两个词条 |
+| `lua/keypad_input.lua` | 小键盘与数字混合输入处理器 |
+| `lua/dash_filter.lua` | 把占位词条 `DASH`/`USCORE` 还原成候选文本 |
+| `lua/dedupe_filter.lua` | 合并「文本与注释都相同」的重复候选 |
+
+### 白名单与词条
+
+白名单与 `mixed_tokens` 是同一来源的两份数据：后者由 `gen-mixed-tokens.ps1` 从 `custom_phrase.txt` 派生。只改前者，`custom_phrase` 能出词但**不能造句**。
+
+数字词条范围可调（会增大词库与部署时间）：
+
+```powershell
+pwsh -File .\src\build-support\gen-numeric-dict.ps1 -Max 99999
+```
+
+完整词条清单见 [自定义字词总表](docs/CUSTOM-WORDS.md)（由 `gen-word-table.ps1` 生成，勿手改）。
+
+## 已知限制
+
+以下为有意保留的行为，不是待修缺陷：
+
+| 现象 | 原因 |
+|---|---|
+| 输入框外无法切换中英文 | 无 TSF 会话；本项目不含键鼠钩子 |
+| 裸 `Shift` 仅在输入框内短按生效 | librime `ascii_composer` 的既有行为，本项目未改动引擎 |
+| `-` 与 `_` 是**候选框内**仅有的两个 ASCII 例外 | 有意设计：组成候选时作为字面量、不转中文标点；没有候选框时 `Shift+-` 仍输出 `——` |
+| 有候选时 `-` / `=` 被完全吞掉，首页末页也不输出字符 | 与 librime 语义一致 |
+| `Tab` 在拼音组合中用于移动光标 | 有意映射 |
+| 方向键在输入串两端环绕 | librime 1.13.1 限制（`_no_loop` 需 ≥ 1.16） |
+| 中文模式下主键盘 `.` 输出 `。` | 标点形态由中英模式决定；小数点请用小键盘 `KP_Decimal` |
+| 仅白名单内的英文词能出英文 | 有意设计，见[英文词条](#英文词条) |
+| 英文必须小写输入 | 大写走「大写字母造词」通道 |
+| 以词定字（`[` `]`）不可用 | 未保留 `select_character`，`[` `]` 归标点 |
+| 计算器只认小键盘 | 主键盘数字始终是选词键；只在 `cC` 模式下放行小键盘数字与运算符 |
+
+### 候选位占用
+
+部分输入会占据候选首位，属方案触发码设计：
+
+| 输入 | 产出 | 占用 |
+|---|---|---|
+| `sj` / `xq` / `rq` | 时间 / 星期 / 日期 | 1–5 |
+| `dt` / `rqzh` / `rqen` | ISO 8601 / 中文日期 / 英文日期 | 1–3 |
+| `nl` / `uuid` | 农历 / UUID | 1 |
+| `d` / `m` / `hm` | 的 / 吗 / 噷（`pin_cand_filter` 置顶） | 1 |
+| `u` / `i` / `ig` / `uu` / `uuuu` / `sig` / `umu` | 短码词条 | 1 |
+| `ts` | 时间戳 | 已关闭 |
+
+`pin_cand_filter` 中 `hm → 后面` 一条实际无效（首位仍是「噷」），属上游配置与实现的偏差。
 
 ## 实现要点
 
@@ -170,128 +372,9 @@ rime-ice 默认把 `ts` 作为 Unix 时间戳触发码，而它同时是「唐�
 - 所有脚本经 `build-support/Find-Toolchain.ps1` 探测工具链，不写死本机路径
 - 安装器为自写 Inno Setup：内嵌小狼毫官方安装器完成 TSF 注册，再覆盖本项目产物
 
-## 安装
+## 构建与测试
 
-### 安装包
-
-从 [Releases](https://github.com/TangSong777/Color-P/releases/latest) 下载 `Color-P-Setup-0.1.3.exe`，右键以管理员身份运行。
-
-安装器依次完成：
-
-1. 运行内嵌的小狼毫官方安装器，注册文本服务与卸载项
-2. 覆盖本项目编译的输入法本体
-3. 部署皮肤到 `C:\ProgramData\ColorPWeasel\Color-P`
-4. 写入雾凇拼音数据、配色与按键配置到 Rime 用户目录
-5. 安装小键盘混合输入的 Lua 处理器
-6. 重新部署，使配置与皮肤生效
-
-装完**重启一次**，在语言列表选择「小狼毫 / Color-P」。
-
-静默安装（需在已提权终端中运行）：
-
-```powershell
-Color-P-Setup-0.1.3.exe /SILENT /NORESTART /SUPPRESSMSGBOXES
-```
-
-安装包不依赖外部组件：Boost 静态链接，`rime.dll` 与 `WinSparkle.dll` 随包提供，上游安装器内嵌。
-
-### 安装布局
-
-| 内容 | 位置 |
-|---|---|
-| 输入法本体 | `C:\Program Files\Rime\weasel-0.17.4` |
-| 皮肤 | `C:\ProgramData\ColorPWeasel\Color-P` |
-| Rime 配置与词库 | 用户目录（默认 `%APPDATA%\Rime`） |
-
-皮肤放在 `ProgramData` 而非 `Program Files`，是因为 Windows Search 等 AppContainer 宿主无法读取后者，会导致资源管理器中没有候选窗外观。
-
-若系统已装小狼毫且路径不同，安装器会提示先卸载旧版，否则语言列表会出现两个同名输入法。
-
-卸载通过「设置 → 应用」或安装目录下的卸载程序完成：它会先调用小狼毫自带卸载器注销文本服务，再删除文件。
-
-### 手动部署
-
-已有小狼毫、只需更换皮肤与配置时：
-
-1. 复制 `assets/Color-P/` 到固定目录，例如 `C:\ProgramData\ColorPWeasel\Color-P`
-2. 复制 `rime-config/` 下的文件到 Rime 用户目录（托盘菜单「用户文件夹」）
-3. 复制 `rime-config/lua/keypad_input.lua` 到用户目录的 `lua\` 子目录
-4. 确认 `weasel.custom.yaml` 的 `style/ssf_skin` 指向第 1 步目录
-5. 托盘菜单 →「重新部署」
-
-> 词库数据（`cn_dicts/`、`en_dicts/`）与 `rime_ice.dict.yaml` 来自 rime-ice，随安装包分发，不在 `rime-config/` 内。手动部署时需要自行准备；若要大字表，需在 `import_tables` 中启用 `cn_dicts/41448`。
-
-## 使用
-
-| 操作 | 效果 |
-|---|---|
-| `Shift`（输入框内短按） | 切换中英文（引擎内置行为） |
-| 主键盘 `1`–`5`（当前页可见编号） | 选词；`6`–`9`、`0` 不参与选词 |
-| `=` 有候选时 / `-` 已翻页时 | 下一页 / 上一页 |
-| `-` 仍在第 1 页 | 输入 `-`，参与造句 |
-| `Shift+-`（组合中） | 输入单个 `_`（ASCII），参与造句 |
-| `Shift+-`（未组合） | 输出中文标点 `——` |
-| `Enter` | 提交原始拼写（混合态为字母 + 数字 + 符号） |
-| `BackSpace` / `Shift+BackSpace` / `Ctrl+BackSpace` | 删字符 / 删音节 / 清空候选框 |
-| 小键盘 `KP_0`–`KP_9` | 输入数字，参与拼写与造句 |
-| 小键盘 `+ - * /` | 按原义进入输入串 |
-| 小键盘 `KP_Decimal` | 输出 ASCII `.` |
-| 英文白名单（小写） | `chatgpt`、`cpu`、`vscode`；支持前缀 `chat` → `ChatGPT` |
-| 语言栏左键 / 右键 | 状态指示 / 打开菜单 |
-
-英文词条**必须小写输入**：大写走方案的「大写字母造词」通道（`zuogeDNAjiance` → 做个DNA检测）。
-
-## 配置与词条
-
-| 文件 | 职责 |
-|---|---|
-| `weasel.custom.yaml` | 启用 SSF 后端、配色、布局、字体 |
-| `default.custom.yaml` | 方案列表与全局快捷键 |
-| `rime_ice.custom.yaml` | 处理器/翻译器覆盖、按键绑定、英文分层、时间戳禁用、`speller/alphabet` |
-| `custom_phrase.txt` | 英文白名单与中文短码（`词条<Tab>编码`） |
-| `mixed_tokens.dict.yaml` | 可参与造句的词条（由白名单脚本派生） |
-| `numeric.dict.yaml` | 0–99999 数字词条（脚本生成） |
-| `rime_ice.dict.yaml` | 词库挂载表，含大字表与上述两个词条 |
-| `lua/keypad_input.lua` | 小键盘与数字混合输入处理器 |
-
-数字词条范围可调（会增大词库与部署时间）：
-
-```powershell
-pwsh -File .\src\build-support\gen-numeric-dict.ps1 -Max 99999
-```
-
-白名单与 `mixed_tokens` 是同一来源的两份数据：后者由 `gen-mixed-tokens.ps1` 从 `custom_phrase.txt` 派生。只改前者，`custom_phrase` 能出词但**不能造句**。
-
-## 项目结构
-
-仓库直接位于小狼毫安装目录下，源码在同级 `src/`：
-
-```
-D:\Rime\                     # 仓库根 = 小狼毫安装目录
-├── src/                     # 定制版 Weasel 源码（上游 0.17.4 + 本项目改动）
-│   ├── WeaselTSF/           #   TSF 输入服务：按键、焦点、候选列表、语言栏
-│   ├── WeaselUI/            #   候选窗渲染
-│   │   └── ssf/             #   搜狗 SSF 皮肤兼容层
-│   ├── WeaselServer/        #   服务进程与托盘
-│   ├── RimeWithWeasel/      #   引擎与 UI 的粘合
-│   ├── rime/lua/            #   keypad_input.lua
-│   ├── include/             #   公共头
-│   ├── build-libs/          #   librime 导入库
-│   ├── build-support/       #   构建/测试辅助脚本
-│   └── test/TestSsfSkin/    #   回归测试
-├── assets/Color-P/          # 皮肤原始资源（skin.ini + 27 个图片）
-├── rime-config/             # 运行时配置与词条
-├── docs/                    # 文档（CUSTOM-WORDS.md 等）
-├── reference/               # 第三方快照，仅作查阅
-├── weasel-0.17.4/           # 已安装的小狼毫本体（不入库）
-├── CHANGELOG.md             # 版本判定与发布记录
-├── PENDING-CHANGES.md       # 待发布改动账本
-└── README.md
-```
-
-`weasel-0.17.4/` 被 `.gitignore` 排除；`src/build-libs/` 的导入库约 0.3 MB/架构，随仓库提供以便直接编译。`reference/` 下为第三方项目快照，版权归各自作者。
-
-## 构建
+### 构建
 
 仓库自包含：克隆后可直接编译，不需要联网或手工前置文件。
 
@@ -322,7 +405,7 @@ pwsh -NoProfile -File .\src\build-weasel.ps1 -Both
 - 安装目录下的 `WeaselServer.exe`、`weaselx64.dll`、`weasel.dll`
 - `C:\Windows\System32\weasel.dll` 与 `C:\Windows\SysWOW64\weasel.dll`（需管理员权限；被宿主映射，**必须重启才能替换**）
 
-`WeaselServer.exe` 运行时被占用，替换前需停止进程。仓库提供部署脚本 `src/DEPLOY-SOURCE-ASSETS.ps1`（自动提权）。
+`WeaselServer.exe` 运行时被占用，替换前需停止进程。仓库提供部署脚本 `src/DEPLOY-SOURCE-ASSETS.ps1`（自动提权），以及免重启替换 TSF DLL 的 `src/deploy-tsf.ps1` / `deploy-tsf.cmd`。
 
 ### 打包安装器
 
@@ -333,7 +416,7 @@ pwsh -File .\src\installer\build-installer.ps1
 
 载荷（上游安装器、皮肤、词库）各自从本机取，不入仓库，因此需要已编译的 `src\dist` 与已部署的小狼毫和皮肤。脚本会校验打包数据不含 `userdb`、`sync/`、`installation.yaml`、`user.yaml`。
 
-## 测试
+### 测试
 
 全部测试可独立运行，无需管理员权限：
 
@@ -341,7 +424,7 @@ pwsh -File .\src\installer\build-installer.ps1
 # SSF 皮肤解析与布局（237 项）
 pwsh -NoProfile -File .\src\build-ssf-tests.ps1 -Run
 
-# 小键盘与数字混合输入（94 项，需要 Python + lupa）
+# 小键盘与数字混合输入（100 项，需要 Python + lupa）
 python .\src\test\TestSsfSkin\test_keypad.py .\rime-config\lua\keypad_input.lua
 
 # 候选窗生命周期与输入法切换（11 项）
@@ -373,6 +456,35 @@ cmd /c .\src\build-support\build-dict-probe.cmd
 ```
 
 探针操作**用户目录副本**（复制时排除 `*.userdb` 与 `sync`，避免与运行中的服务抢锁）。
+
+## 项目结构
+
+仓库直接位于小狼毫安装目录下，源码在同级 `src/`：
+
+```
+D:\Rime\                     # 仓库根 = 小狼毫安装目录
+├── src/                     # 定制版 Weasel 源码（上游 0.17.4 + 本项目改动）
+│   ├── WeaselTSF/           #   TSF 输入服务：按键、焦点、候选列表、语言栏
+│   ├── WeaselUI/            #   候选窗渲染
+│   │   └── ssf/             #   搜狗 SSF 皮肤兼容层
+│   ├── WeaselServer/        #   服务进程与托盘
+│   ├── RimeWithWeasel/      #   引擎与 UI 的粘合
+│   ├── rime/lua/            #   keypad_input.lua
+│   ├── include/             #   公共头
+│   ├── build-libs/          #   librime 导入库
+│   ├── build-support/       #   构建/测试辅助脚本
+│   └── test/TestSsfSkin/    #   回归测试
+├── assets/Color-P/          # 皮肤原始资源（skin.ini + 27 个图片）
+├── rime-config/             # 运行时配置与词条
+├── docs/                    # 文档（CUSTOM-WORDS.md 等）
+├── reference/               # 第三方快照，仅作查阅
+├── weasel-0.17.4/           # 已安装的小狼毫本体（不入库）
+├── CHANGELOG.md             # 版本判定与发布记录
+├── PENDING-CHANGES.md       # 待发布改动账本
+└── README.md
+```
+
+`weasel-0.17.4/` 被 `.gitignore` 排除；`src/build-libs/` 的导入库约 0.3 MB/架构，随仓库提供以便直接编译。`reference/` 下为第三方项目快照，版权归各自作者。
 
 ## 扩展
 
@@ -438,7 +550,7 @@ import_tables:
 |---|---|---|
 | `MAJOR` | 不兼容的大改 | 尚未发生，留给 `1.0.0` |
 | `MINOR` | 成体系的新能力（新增输入方式、整套配置、大范围重构） | `0.0.6 → 0.1.0` |
-| `PATCH` | 修 bug、调参数、换词库、**局部小功能** | `0.0.1 → 0.0.6`、`0.1.1 → 0.1.2` |
+| `PATCH` | 修 bug、调参数、换词库、**局部小功能** | `0.0.1 → 0.0.6`、`0.1.3 → 0.1.4` |
 
 混合变更取最高位。完整记录见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -446,7 +558,8 @@ import_tables:
 
 | 版本 | 说明 |
 |---|---|
-| **0.1.3** | 当前稳定版：候选去重、白名单 77 词、修复候选框幽灵复现 |
+| **0.1.4** | 当前稳定版：白名单 80 词、修复计算器、README 重构 |
+| 0.1.3 | 候选去重、白名单 77 词、修复候选框幽灵复现 |
 | 0.1.2 | 候选框内 `-`/`_` 字面量输入、数字选词只认当前页 |
 | 0.1.1 | 文档与发布流程更新（输入功能同 0.1.0） |
 | 0.1.0 | 混合造句、英文白名单 72 词、大字表 41448、时间戳禁用、退格三档 |
@@ -470,39 +583,6 @@ gh release create <版本> .\src\installer\output\Color-P-Setup-<版本>.exe `
 ```
 
 安装包文件名固定为 `Color-P-Setup-<版本>.exe`，附带 `SHA256SUMS.txt`。
-
-## 已知限制
-
-以下为有意保留的行为，不是待修缺陷：
-
-| 现象 | 原因 |
-|---|---|
-| 输入框外无法切换中英文 | 无 TSF 会话；本项目不含键鼠钩子 |
-| 裸 `Shift` 仅在输入框内短按生效 | librime `ascii_composer` 的既有行为，本项目未改动引擎 |
-| `-` 与 `_` 是**候选框内**仅有的两个 ASCII 例外 | 有意设计：组成候选时作为字面量、不转中文标点；没有候选框时 `Shift+-` 仍输出 `——` |
-| 有候选时 `-` / `=` 被完全吞掉，首页末页也不输出字符 | 与 librime 语义一致 |
-| `Tab` 在拼音组合中用于移动光标 | 有意映射 |
-| 方向键在输入串两端环绕 | librime 1.13.1 限制（`_no_loop` 需 ≥ 1.16） |
-| 中文模式下主键盘 `.` 输出 `。` | 标点形态由中英模式决定；小数点请用小键盘 `KP_Decimal` |
-| 仅白名单内的英文词能出英文 | 有意设计，见「英文词条」 |
-| 英文必须小写输入 | 大写走「大写字母造词」通道 |
-| 以词定字（`[` `]`）不可用 | 未保留 `select_character`，`[` `]` 归标点 |
-| 计算器中 `+` 无效（`cC2+2`） | `keypad_input.lua` 将 `+` 作为字面量拦截；既有问题 |
-
-### 候选位占用
-
-部分输入会占据候选首位，属方案触发码设计：
-
-| 输入 | 产出 | 占用 |
-|---|---|---|
-| `sj` / `xq` / `rq` | 时间 / 星期 / 日期 | 1–5 |
-| `dt` / `rqzh` / `rqen` | ISO 8601 / 中文日期 / 英文日期 | 1–3 |
-| `nl` / `uuid` | 农历 / UUID | 1 |
-| `d` / `m` / `hm` | 的 / 吗 / 噷（`pin_cand_filter` 置顶） | 1 |
-| `u` / `i` / `ig` / `uu` / `uuuu` / `sig` / `umu` | 短码词条 | 1 |
-| `ts` | 时间戳 | 已关闭 |
-
-`pin_cand_filter` 中 `hm → 后面` 一条实际无效（首位仍是「噷」），属上游配置与实现的偏差。
 
 ## 致谢与许可
 
