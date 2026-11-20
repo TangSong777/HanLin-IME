@@ -37,9 +37,7 @@ $lines.AddRange([string[]]@(
 # 额外词条由造句词典维护，给型号和专名更高权重。
 $extra = @(
   @('ESP32', 'esp32', '100000'),
-  @('STM32', 'stm32', '100000'),
-  @('STM32CubeIDE', 'stm32cubeide', '1000'),
-  @('STM32CubeMX', 'stm32cubemx', '1000')
+  @('STM32', 'stm32', '100000')
 )
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($entry in $extra) {
