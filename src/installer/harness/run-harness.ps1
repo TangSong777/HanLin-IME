@@ -1,91 +1,85 @@
-﻿<#
-.SYNOPSIS
-  运行安装器核心逻辑验证装置，返回可用作 CI 判据的退出码。
-
-.DESCRIPTION
-  主安装器要写 Program Files、注册 TSF，需要管理员权限；本装置在
-  %ProgramData% 之外的自建目录里跑同一套算法，不需要管理员，也不碰系统状态。
-
-  被验证的是安装器里最容易写错、错了又难发现的部分：
-    · weasel.custom.yaml 的按行改写（UTF-8 中文注释必须逐字节保留）
-    · 缺字段 / 仅 LF / 无尾换行 等边界输入
-    · ExtractTemporaryFile 能否取出 dontcopy 标记的文件
-
-  退出码：0 全部通过；1 有失败；2 装置本身出错（编译失败等）。
-
-.EXAMPLE
-  pwsh -File .\run-harness.ps1
-#>
+#Requires -Version 7.0
 [CmdletBinding()]
 param(
-  [string]$WorkRoot = (Join-Path ([IO.Path]::GetTempPath()) ("HanLin-Installer-Harness-" + [guid]::NewGuid().ToString('N')))
+    [string]$WorkRoot = (Join-Path ([IO.Path]::GetTempPath()) ('HanLin-Wizard-Probe-' + [guid]::NewGuid().ToString('N')))
 )
 
 $ErrorActionPreference = 'Stop'
-$Here = $PSScriptRoot
 $WorkRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkRoot)
 if (Test-Path -LiteralPath $WorkRoot) { throw "测试目录必须是新目录：$WorkRoot" }
-
-# 装置里的路径是编译期 #define，用 /D 覆盖成调用方指定的位置
-# ISCC.exe 查找：注册表（官方安装器写的 InstallLocation）→ PATH → 常见目录。
-function Find-Iscc {
-  foreach ($hive in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1',
-                      'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1')) {
-    try {
-      $loc = (Get-ItemProperty -Path $hive -Name InstallLocation -ErrorAction Stop).InstallLocation
-      if ($loc) {
-        $c = Join-Path $loc 'ISCC.exe'
-        if (Test-Path $c) { return $c }
-      }
-    } catch { }
-  }
-  $onPath = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-  if ($onPath) { return $onPath.Source }
-  foreach ($c in @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
-                   "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
-                   "$env:ProgramFiles\Inno Setup 6\ISCC.exe")) {
-    if ($c -and (Test-Path $c)) { return $c }
-  }
-  return $null
-}
-$iscc = Find-Iscc
+$iscc = (Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
-  Write-Error '找不到 ISCC.exe。安装 Inno Setup 6：winget install JRSoftware.InnoSetup'
-  exit 2
+    $programFiles32 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+              "$programFiles32\Inno Setup 6\ISCC.exe",
+              "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+}
+if (-not $iscc) { throw '找不到 ISCC.exe，请使用 Inno Setup 6.6 或更新版本。' }
+
+function Assert-Probe([bool]$Condition, [string]$Description) {
+    if (-not $Condition) { throw $Description }
+    Write-Host "PASS $Description"
 }
 
-Write-Host "== 编译验证装置 ==" -ForegroundColor Cyan
-& $iscc "/DHarnessRoot=$WorkRoot" (Join-Path $Here 'Harness.iss') | Out-Null
-if ($LASTEXITCODE -ne 0) { Write-Error "装置编译失败（exit $LASTEXITCODE）"; exit 2 }
-
-$exe = Join-Path $Here 'output\SSF-Harness.exe'
-if (-not (Test-Path $exe)) { Write-Error "找不到装置 $exe"; exit 2 }
-
-Write-Host "== 运行（工作目录 $WorkRoot）==" -ForegroundColor Cyan
-
-$p = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden `
-     -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-if (-not $p.WaitForExit(60000)) {
-  Stop-Process -Id $p.Id -Force
-  Write-Error '装置超时未退出'
-  exit 2
+function Invoke-Probe([string]$Installer, [string]$Destination, [string]$LogPath) {
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english',
+        ('/DIR="{0}"' -f $Destination), ('/LOG="{0}"' -f $LogPath))
+    $child = Start-Process -FilePath $Installer -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    try {
+        if (-not $child.WaitForExit(30000)) { throw "安装验证超时：$LogPath" }
+        return $child.ExitCode
+    } finally {
+        if (-not $child.HasExited) { Stop-Process -InputObject $child }
+        $child.Dispose()
+    }
 }
 
-$result = Join-Path $WorkRoot 'result.txt'
-if (-not (Test-Path $result)) {
-  Write-Error "装置没写出结果文件 $result（Setup 退出码 $($p.ExitCode)）"
-  exit 2
-}
+$null = New-Item -ItemType Directory -Path $WorkRoot
+$payload = Join-Path $WorkRoot 'package.txt'
+[IO.File]::WriteAllText($payload, 'HanLin setup fixture')
+$markers = [ordered]@{ IME = 'HanLinHost.exe'; Notes = 'HanLin-Notes.exe'; ToDo = 'HanLin-ToDo.exe' }
 
-# 装置以系统 ANSI 写出（Inno 的行为），本机代码页读回
-$text = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.ANSICodePage).
-        GetString([IO.File]::ReadAllBytes($result))
-Write-Host $text.Trim()
+foreach ($product in $markers.Keys) {
+    $buildLog = Join-Path $WorkRoot "$product-build.log"
+    & $iscc "/DHarnessRoot=$WorkRoot" "/DHanLinProduct=$product" (Join-Path $PSScriptRoot 'Harness.iss') *> $buildLog
+    if ($LASTEXITCODE -ne 0) { throw "安装验证装置编译失败：$buildLog" }
 
-$fail = ([regex]::Matches($text, '\[FAIL\]')).Count
-if ($fail -gt 0) {
-  Write-Host "== 有 $fail 项失败 ==" -ForegroundColor Red
-  exit 1
+    $installer = Join-Path $WorkRoot "Wizard-$product.exe"
+    $destination = Join-Path $WorkRoot "$product 安装与更新"
+    $exitCode = Invoke-Probe $installer $destination (Join-Path $WorkRoot "$product-fresh.log")
+    $installed = Join-Path $destination 'package.txt'
+    $packageHash = (Get-FileHash -LiteralPath $payload).Hash
+    Assert-Probe ($exitCode -eq 0 -and (Test-Path -LiteralPath $installed -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $installed).Hash -eq $packageHash) "$product 全新安装写入所选目录"
+
+    [IO.File]::WriteAllText((Join-Path $destination $markers[$product]), 'same product marker')
+    $null = New-Item -ItemType Directory -Path (Join-Path $destination 'Data')
+    $userData = Join-Path $destination 'Data\用户数据.txt'
+    [IO.File]::WriteAllText($userData, '用户资料验证样本')
+    $originalHash = (Get-FileHash -LiteralPath $userData).Hash
+    [IO.File]::WriteAllText($installed, 'old installer payload')
+    $exitCode = Invoke-Probe $installer $destination (Join-Path $WorkRoot "$product-upgrade.log")
+    Assert-Probe ($exitCode -eq 0 -and (Get-FileHash -LiteralPath $installed).Hash -eq $packageHash -and
+        (Get-FileHash -LiteralPath $userData).Hash -eq $originalHash) "$product 覆盖同款并保留数据"
+
+    $foreign = [ordered]@{}
+    foreach ($other in $markers.Keys) {
+        if ($other -ne $product) { $foreign[$other] = $markers[$other] }
+    }
+    if ($product -eq 'IME') { $foreign['Weasel'] = 'WeaselServer.exe' }
+    else { $foreign['ToolsOnly'] = 'HanLinTools.exe' }
+
+    foreach ($other in $foreign.Keys) {
+        $destination = Join-Path $WorkRoot "$product 拒绝 $other"
+        $null = New-Item -ItemType Directory -Path $destination
+        $marker = Join-Path $destination $foreign[$other]
+        [IO.File]::WriteAllText($marker, "$other existing application")
+        $markerHash = (Get-FileHash -LiteralPath $marker).Hash
+        $log = Join-Path $WorkRoot "$product-conflict-$other.log"
+        $exitCode = Invoke-Probe $installer $destination $log
+        Assert-Probe ($exitCode -eq 7 -and -not (Test-Path -LiteralPath (Join-Path $destination 'package.txt')) -and
+            (Get-FileHash -LiteralPath $marker).Hash -eq $markerHash -and
+            (Select-String -LiteralPath $log -SimpleMatch 'The selected folder contains' -Quiet)) "$product 拒绝写入 $other 目录"
+    }
 }
-Write-Host '== 全部通过 ==' -ForegroundColor Green
-exit 0

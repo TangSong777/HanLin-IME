@@ -157,7 +157,11 @@ int KeySymbol(UINT key, LPARAM data, BYTE* keyboard) {
   return 0x01000000 | translated[0];
 }
 
-struct Key { int symbol = 0; int modifiers = 0; };
+struct Key {
+  int symbol = 0;
+  int modifiers = 0;
+  HWND detached_target = nullptr;
+};
 
 int KeyModifiers(const BYTE* keyboard, LPARAM data, bool release) {
   int modifiers = release ? kRelease : 0;
@@ -310,7 +314,12 @@ class TextService final : public ITfTextInputProcessorEx,
   HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override { return RefreshFocusedDocument(); }
   HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext*) override { return RefreshFocusedDocument(); }
   HRESULT STDMETHODCALLTYPE OnSetThreadFocus() override { return RefreshFocusedDocument(); }
-  HRESULT STDMETHODCALLTYPE OnKillThreadFocus() override { FocusDocument(nullptr); return S_OK; }
+  HRESULT STDMETHODCALLTYPE OnKillThreadFocus() override {
+    shift_tap_.reset();
+    if (!context_ && !detached_target_) Send(Command::Blur);
+    FocusDocument(nullptr);
+    return S_OK;
+  }
   HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL focus) override {
     return focus ? RefreshFocusedDocument() : OnKillThreadFocus();
   }
@@ -402,6 +411,34 @@ class TextService final : public ITfTextInputProcessorEx,
     return manager_ && !(flags_ & TF_TMF_SECUREMODE) && !ContextDisabled(context);
   }
 
+  HWND DetachedTarget(ITfContext* context, bool mode_only = false) const {
+    if (!manager_ || (flags_ & (TF_TMF_SECUREMODE | TF_TMF_UIELEMENTENABLEDONLY)))
+      return nullptr;
+    if (context) {
+      LONG value = 0;
+      if (ReadInteger(GetCompartment(context, GUID_COMPARTMENT_KEYBOARD_DISABLED).Get(), value) && value)
+        return nullptr;
+      if (!mode_only &&
+          (!ReadInteger(GetCompartment(context, GUID_COMPARTMENT_EMPTYCONTEXT).Get(), value) || !value))
+        return nullptr;
+    }
+    const auto foreground = GetForegroundWindow();
+    if (!foreground || GetWindowThreadProcessId(foreground, nullptr) != GetCurrentThreadId())
+      return nullptr;
+    const auto focus = GetFocus();
+    return focus ? focus : foreground;
+  }
+
+  Key EligibleKey(ITfContext* context, UINT vk, int symbol, int modifiers) const {
+    if (!symbol) return {};
+    if (TestContext(context)) return {symbol, modifiers};
+    const auto target = DetachedTarget(context, IsShiftKey(vk));
+    if (!target || (!IsShiftKey(vk) && !(composing_ && detached_target_ == target) &&
+                    (vk < 'A' || vk > 'Z')))
+      return {};
+    return {symbol, modifiers, target};
+  }
+
   Key RouteKey(ITfContext* context, WPARAM word, LPARAM data, bool release, bool testing) {
     const auto vk = static_cast<UINT>(word);
     const bool shift_key = IsShiftKey(vk);
@@ -434,15 +471,15 @@ class TextService final : public ITfTextInputProcessorEx,
       const bool tap = !chord && shift_tap_ && shift_tap_->context == context &&
           shift_tap_->symbol == symbol && GetTickCount64() - shift_tap_->started < kShiftTapTimeout;
       if (!testing || !tap) shift_tap_.reset();
-      return tap && TestContext(context) ? Key{symbol, modifiers} : Key{};
+      return tap ? EligibleKey(context, vk, symbol, modifiers) : Key{};
     }
 
     // Leave key-up with the app even if the shortcut's modifier was released first.
     const bool host_key = PassToHost(vk, modifiers, composing) ||
         (shortcut_keys_[vk] && (release || (data & kPreviousKeyState)));
     if (!release) shortcut_keys_.set(vk, host_key);
-    if (host_key || !TestContext(context)) return {};
-    return {KeySymbol(vk, data, keyboard), modifiers};
+    if (host_key) return {};
+    return EligibleKey(context, vk, KeySymbol(vk, data, keyboard), modifiers);
   }
 
   HRESULT TestKey(ITfContext* context, WPARAM key, LPARAM param, bool release, BOOL* eaten) {
@@ -456,27 +493,66 @@ class TextService final : public ITfTextInputProcessorEx,
     *eaten = FALSE;
     const auto key = RouteKey(context, word, data, release, false);
     if (!key.symbol) return S_OK;
-    if (context != context_.Get()) AttachContext(context);
+    if (context != context_.Get() || (detached_target_ && detached_target_ != key.detached_target))
+      AttachContext(context);
     if (!EnsureSession() && pending_commit_.empty()) return S_OK;
+    const bool shift = key.symbol == XK_Shift_L || key.symbol == XK_Shift_R;
+    if (key.detached_target || (shift && !composing_)) {
+      State state;
+      // A mode change with no active composition does not need a text write lock.
+      if (!SendKey(key, shift, state)) return S_OK;
+      if (key.detached_target) AcceptDetached(key.detached_target, state);
+      else UpdateMode(state.ascii);
+      *eaten = state.handled;
+      return S_OK;
+    }
     // Only consume the key if TSF grants a synchronous write session.
     RequestEdit(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
-        [this, context, key, eaten, generation = generation_](TfEditCookie cookie) {
+        [this, context, key, shift, eaten, generation = generation_](TfEditCookie cookie) {
           if (context != context_.Get() || generation != generation_) return S_OK;
           const auto written = FlushCommit(context, cookie);
           if (FAILED(written)) return written;
           State state;
-          const bool shift = key.symbol == XK_Shift_L || key.symbol == XK_Shift_R;
-          if (shift && !SendInput(Command::Key, {key.symbol, (key.modifiers & ~kRelease) | kShift}, state, cookie))
-            return S_OK;
-          if (!SendInput(Command::Key, {key.symbol, key.modifiers}, state, cookie)) return S_OK;
-          const bool mode_tip = shift && ascii_ != state.ascii && !state.composing;
-          return Accept(context, cookie, std::move(state), eaten, mode_tip);
+          if (!SendKey(key, shift, state, cookie)) return S_OK;
+          return Accept(context, cookie, std::move(state), eaten);
         });
     return S_OK;
   }
 
-  HRESULT Accept(ITfContext* context, TfEditCookie cookie, State state, BOOL* eaten = nullptr,
-                 bool mode_tip = false) {
+  bool SendKey(Key key, bool shift, State& state, std::optional<TfEditCookie> cookie = {}) {
+    int feedback = (flags_ & TF_TMF_UIELEMENTENABLEDONLY) || !show_popup_;
+    std::array<int32_t, 6> args{key.symbol, key.modifiers, feedback};
+    if (shift) {
+      if (!feedback && !key.detached_target) AddModeCaret(args, 2, cookie);
+      auto press = args;
+      press[1] = (key.modifiers & ~kRelease) | kShift;
+      if (!SendInput(Command::Key, press, state, cookie)) return false;
+    }
+    return SendInput(Command::Key, args, state, cookie);
+  }
+
+  void AddModeCaret(std::array<int32_t, 6>& args, size_t flag_slot,
+                    std::optional<TfEditCookie> cookie = {}) {
+    if (!TestContext(context_.Get())) return;
+    std::optional<RECT> caret;
+    if (cookie) {
+      caret = LocateCaret(context_.Get(), cookie);
+    } else {
+      RequestEdit(context_.Get(), client_, TF_ES_SYNC | TF_ES_READ,
+          [this, &caret](TfEditCookie read) {
+            caret = LocateCaret(context_.Get(), read);
+            return S_OK;
+          });
+      if (!caret) caret = LocateCaret(context_.Get(), {});
+    }
+    if (caret) {
+      args[flag_slot] |= kModeTipAtCaret;
+      args[3] = caret->left;
+      args[4] = caret->bottom;
+    }
+  }
+
+  HRESULT Accept(ITfContext* context, TfEditCookie cookie, State state, BOOL* eaten = nullptr) {
     if (eaten) *eaten = state.handled;
     const bool committed = !state.commit.empty();
     if (committed) {
@@ -499,7 +575,7 @@ class TextService final : public ITfTextInputProcessorEx,
     composing_ = state.composing;
     UpdateMode(state.ascii);
     UpdateElements(context, state);
-    if ((composition_ || mode_tip) && context == context_.Get()) Place(context, cookie, mode_tip);
+    if (composition_ && context == context_.Get()) Place(context, cookie);
     return S_OK;
   }
 
@@ -578,25 +654,30 @@ class TextService final : public ITfTextInputProcessorEx,
     else RequestEdit(context_.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, std::move(cancel));
   }
 
-  void Place(ITfContext* context, TfEditCookie cookie, bool mode_tip = false) {
-    if ((!composition_ && !mode_tip) || !show_popup_ || (flags_ & TF_TMF_UIELEMENTENABLEDONLY)) {
+  void Place(ITfContext* context, TfEditCookie cookie) {
+    if (!composition_ || !show_popup_ || (flags_ & TF_TMF_UIELEMENTENABLEDONLY)) {
       SendPlacement({});
       return;
     }
+    HWND owner = nullptr;
+    if (const auto caret = LocateCaret(context, cookie, &owner))
+      SendPlacement(caret);
+    else if (owner)
+      PlaceOnMonitor(owner);
+    else
+      SendPlacement({});
+  }
+
+  std::optional<RECT> LocateCaret(ITfContext* context, std::optional<TfEditCookie> cookie,
+                                  HWND* monitor_owner = nullptr) {
     ComPtr<ITfContextView> view;
-    if (FAILED(context->GetActiveView(&view)) || !view) {
-      SendPlacement({});
-      return;
-    }
+    context->GetActiveView(&view);
     HWND view_window = nullptr;
-    view->GetWnd(&view_window);
+    if (view) view->GetWnd(&view_window);
     const auto root = view_window ? GetAncestor(view_window, GA_ROOT) : nullptr;
-    if (root && IsIconic(root)) {
-      SendPlacement({});
-      return;
-    }
+    if (root && IsIconic(root)) return {};
     RECT view_bounds{};
-    if (FAILED(view->GetScreenExt(&view_bounds)) || IsRectEmpty(&view_bounds)) {
+    if (!view || FAILED(view->GetScreenExt(&view_bounds)) || IsRectEmpty(&view_bounds)) {
       view_bounds = {};
       if (root) GetWindowRect(root, &view_bounds);
     }
@@ -604,15 +685,14 @@ class TextService final : public ITfTextInputProcessorEx,
     TF_SELECTION selected{};
     ULONG fetched = 0;
     RECT bounds{};
-    if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selected, &fetched)) && fetched) {
+    if (view && cookie && SUCCEEDED(context->GetSelection(*cookie, TF_DEFAULT_SELECTION, 1, &selected, &fetched)) && fetched) {
       ComPtr<ITfRange> caret;
       caret.Attach(selected.range);
+      caret->Collapse(*cookie, selected.style.ase == TF_AE_START ? TF_ANCHOR_START : TF_ANCHOR_END);
       BOOL clipped = FALSE;
-      if (SUCCEEDED(view->GetTextExt(cookie, caret.Get(), &bounds, &clipped)) && !clipped &&
-          input_host::RectTouchesMonitor(bounds) && !input_host::PlaceholderExtent(bounds, view_bounds)) {
-        SendPlacement(bounds);
-        return;
-      }
+      if (SUCCEEDED(view->GetTextExt(*cookie, caret.Get(), &bounds, &clipped)) && !clipped &&
+          input_host::RectTouchesMonitor(bounds) && !input_host::PlaceholderExtent(bounds, view_bounds))
+        return bounds;
     }
 
     const auto foreground = GetForegroundWindow();
@@ -620,25 +700,36 @@ class TextService final : public ITfTextInputProcessorEx,
         GetWindowThreadProcessId(foreground, nullptr) == GetCurrentThreadId());
     if (owns_foreground) {
       if (input_host::GetForegroundCaretRect(foreground, 20, bounds) &&
-          !input_host::PlaceholderExtent(bounds, view_bounds)) {
-        SendPlacement(bounds);
-        return;
-      }
-      if (view_bounds.right - view_bounds.left > 200 && view_bounds.bottom - view_bounds.top > 100) {
-        const auto anchor = input_host::FallbackAnchor(view_bounds);
-        if (input_host::RectTouchesMonitor(anchor)) {
-          SendPlacement(anchor);
-          return;
-        }
-      }
+          !input_host::PlaceholderExtent(bounds, view_bounds))
+        return bounds;
+      if (monitor_owner) *monitor_owner = view_window ? view_window : foreground;
     }
-    SendPlacement({});
+    return {};
   }
 
-  void SendPlacement(const std::optional<RECT>& bounds) {
+  void PlaceOnMonitor(HWND target, bool detached = false) {
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromWindow(target, MONITOR_DEFAULTTONEAREST), &monitor))
+      SendPlacement(input_host::LowerCenterAnchor(monitor.rcWork),
+          kCenterPlacement | (detached ? kDetachedPlacement : 0));
+    else
+      SendPlacement({});
+  }
+
+  void AcceptDetached(HWND target, const State& state) {
+    // With no editor, a candidate may end the session but has nowhere to insert text.
+    composing_ = state.composing;
+    detached_target_ = composing_ ? target : nullptr;
+    UpdateMode(state.ascii);
+    if (detached_target_) PlaceOnMonitor(target, true);
+    else SendPlacement({});
+  }
+
+  void SendPlacement(const std::optional<RECT>& bounds, int32_t flags = 0) {
     if (!bounds && !last_placement_) return;
     std::array<int32_t, 6> placement{};
-    if (bounds) placement = {bounds->left, bounds->top, bounds->right, bounds->bottom, 1};
+    if (bounds) placement = {bounds->left, bounds->top, bounds->right, bounds->bottom,
+        kVisiblePlacement | flags};
     if (last_placement_ && *last_placement_ == placement) return;
     State state;
     if (Call(Command::Place, placement, state) == CallResult::Success) last_placement_ = placement;
@@ -672,6 +763,17 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   void CandidateAction(Command command, int value, uint32_t revision) {
+    if (revision && token_ && detached_target_) {
+      if (detached_target_ != DetachedTarget(context_.Get())) {
+        Send(Command::Clear);
+        ResetInput();
+        return;
+      }
+      State state;
+      if (Call(command, {value, static_cast<int32_t>(revision)}, state) == CallResult::Success && state.handled)
+        AcceptDetached(detached_target_, state);
+      return;
+    }
     if (!revision || !token_ || !pending_commit_.empty() || !TestContext(context_.Get())) return;
     RequestEdit(context_.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
         [this, keep = ComPtr<ITfTextInputProcessorEx>(this), current = context_,
@@ -700,7 +802,7 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   void AttachContext(ITfContext* context) {
-    if (context == context_.Get()) return;
+    if (context == context_.Get() && !detached_target_) return;
     ResetInput();
     Unadvise(context_.Get(), edit_cookie_);
     Unadvise(context_.Get(), layout_cookie_);
@@ -718,7 +820,10 @@ class TextService final : public ITfTextInputProcessorEx,
 
   void SetMode(bool ascii) {
     State state;
-    if (!SendInput(Command::SetAscii, {ascii ? 1 : 0}, state)) return;
+    const bool feedback = !(flags_ & TF_TMF_UIELEMENTENABLEDONLY) && show_popup_;
+    std::array<int32_t, 6> args{ascii ? 1 : 0, feedback ? 1 : 0};
+    if (feedback) AddModeCaret(args, 1);
+    if (!SendInput(Command::SetAscii, args, state)) return;
     if (state.ascii && !ascii_) ResetInput();
     UpdateMode(state.ascii);
   }
@@ -727,6 +832,7 @@ class TextService final : public ITfTextInputProcessorEx,
     ++generation_;
     shift_tap_.reset();
     composing_ = false;
+    detached_target_ = nullptr;
     pending_commit_.clear();
     last_placement_.reset();
     CancelComposition(cookie);
@@ -852,6 +958,7 @@ class TextService final : public ITfTextInputProcessorEx,
   uint64_t token_ = 0;
   ULONGLONG retry_after_ = 0;
   HWND notify_ = nullptr;
+  HWND detached_target_ = nullptr;
   TfClientId client_ = TF_CLIENTID_NULL;
   TfGuidAtom attribute_ = TF_INVALID_GUIDATOM;
   DWORD flags_ = 0;

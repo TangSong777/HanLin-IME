@@ -41,6 +41,7 @@ class WeaselPanel
   MESSAGE_HANDLER(WM_CREATE, OnCreate)
   MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
   MESSAGE_HANDLER(WM_TIMER, OnTimerMessage)
+  MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
   MESSAGE_HANDLER(WM_APP + 0x517, OnAvoidCandidate)
   MESSAGE_HANDLER(WM_SHOWWINDOW, OnPanelShow)
   MESSAGE_HANDLER(WM_DPICHANGED, OnDpiChanged)
@@ -60,6 +61,7 @@ class WeaselPanel
   LRESULT OnDpiChanged(UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled);
   LRESULT OnAvoidCandidate(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnPanelShow(UINT, WPARAM, LPARAM, BOOL&);
+  LRESULT OnSettingChange(UINT, WPARAM, LPARAM, BOOL&);
   LRESULT OnMouseActivate(UINT uMsg,
                           WPARAM wParam,
                           LPARAM lParam,
@@ -79,7 +81,7 @@ class WeaselPanel
   WeaselPanel(weasel::UI& ui);
   ~WeaselPanel();
 
-  void MoveTo(RECT const& rc);
+  void MoveTo(RECT const& rc, bool centered = false);
   // False until a caret anchor has actually been supplied.  A freshly created
   // panel sits at the screen origin and _RepositionWindow() deliberately refuses
   // to move it while the anchor is still the default CRect(), so showing it in
@@ -111,6 +113,7 @@ class WeaselPanel
   void _CaptureRect(CRect& rect);
   bool m_mouse_entry = false;
   CPoint m_lastMousePos = {-1, -1};
+  int wheel_delta_ = 0;
   void _CreateLayout();
   void _ResizeWindow();
   void _RepositionWindow(const bool& adj = false);
@@ -204,6 +207,7 @@ class WeaselPanel
   const bool& m_in_server;
 
   CRect m_inputPos;
+  bool m_center_input = false;
   CRect m_caret;
   bool m_modeTipPlaced = false;
   RECT m_lastCandidateRect = {};
@@ -240,6 +244,8 @@ class WeaselPanel
       _UICallback;
   float bar_scale_ = 1.0;
   float dpiScaleLayout = 1.0f;
+  bool motion_enabled_ = false;
+  bool motion_timer_running_ = false;
   int hover_target_ = -1;
   std::array<float, MAX_CANDIDATES_COUNT> hover_amounts_{};
   std::array<float, MAX_CANDIDATES_COUNT> hover_starts_{};
@@ -255,8 +261,12 @@ class WeaselPanel
   };
   ComPtr<IDWriteTextFormat> caret_spacing_format_;
   std::array<CaretSideBearings, 52> caret_spacing_{};
+  std::optional<size_t> pressed_candidate_;
+  std::optional<size_t> _CandidateAt(CPoint point);
   void _SetCandidateHover(int index);
   void _ResetCandidateHover();
+  bool _StartMotionTimer();
+  void _StopIdleMotionTimer();
   void _DrawCandidateHover(CRect bounds, float text_center_y, float amount, bool selected);
   void _ResetCaretMotion();
   float _CaretPosition(ULONGLONG now) const;

@@ -1,8 +1,10 @@
 #include "TsfObjects.h"
 #include "TrayIcon.h"
 
+#include <InputHostCompatibility.h>
 #include <WeaselUI.h>
 #include <rime_api.h>
+#include <rime_levers_api.h>
 #include <X11/keysym.h>
 #include <bcrypt.h>
 #include <shellapi.h>
@@ -15,6 +17,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -28,6 +31,7 @@ constexpr UINT_PTR kSweepSessions = 1;
 constexpr UINT_PTR kCheckAutoSync = 2;
 constexpr UINT kSessionSweepInterval = 60000;
 constexpr UINT kAutoSyncCheckInterval = 120000;
+constexpr int32_t kRimeControlModifier = 1 << 2;
 constexpr char kSchema[] = "rime_ice";
 constexpr wchar_t kDataRevision[] = L"hanlin-data.revision";
 constexpr ULONGLONG kSessionIdleTime = 5 * 60 * 1000;
@@ -254,6 +258,14 @@ class EngineHost {
     return available && api_->deploy_config_file("hanlin.yaml", "config_version");
   }
 
+  bool RestoreUserDict(const fs::path& snapshot) {
+    const auto module = api_->find_module("levers");
+    if (!module || !module->get_api) return false;
+    const auto levers = reinterpret_cast<RimeLeversApi*>(module->get_api());
+    return RIME_API_AVAILABLE(levers, restore_user_dict) &&
+        levers->restore_user_dict(Utf8(snapshot.wstring()).c_str());
+  }
+
   // One-shot user dictionary sync for the standalone --sync-user-data mode.
   // librime imports every *.userdb.txt under the profile's sync directory and
   // exports the local user dictionary back, so both sides converge in one run.
@@ -276,7 +288,7 @@ class EngineHost {
     SetTimer(window, kCheckAutoSync, kAutoSyncCheckInterval, nullptr);
     ReadStyle();
     ui_.InServer() = true;
-    ui_.SetUICallBack([this](size_t* select, size_t* highlight, bool* backward, bool* scroll) {
+    ui_.SetUICallBack([this](size_t* select, size_t* highlight, bool* next, bool* scroll_next) {
       if (!rendered_menu_revision_) return;
       const auto session = sessions_.find(active_);
       if (session == sessions_.end() || !session->second.notify_window) return;
@@ -287,7 +299,7 @@ class EngineHost {
       };
       if (select) post(Command::Select, *select);
       else if (highlight) post(Command::Highlight, *highlight);
-      else if (backward || scroll) post(Command::Page, backward ? *backward : *scroll);
+      else if (next || scroll_next) post(Command::Page, !(next ? *next : *scroll_next));
     });
     tray_ = std::make_unique<TrayIcon>(window, image, directory, shared, personal, enable_tray);
   }
@@ -394,9 +406,12 @@ class EngineHost {
         break;
       case Command::SetAscii: {
         const bool next = request.args[0] != 0;
-        if (next && !api_->get_option(id, "ascii_mode")) api_->clear_composition(id);
+        const bool before = api_->get_option(id, "ascii_mode") != 0;
+        if (next && !before) api_->clear_composition(id);
         api_->set_option(id, "ascii_mode", next);
         if (global_ascii_) ascii_ = next;
+        show_mode_tip = request.args[1] && next != before;
+        if (show_mode_tip) SetActive(request.session);
         break;
       }
       case Command::Key: {
@@ -409,10 +424,22 @@ class EngineHost {
           handled = false;
           break;
         }
-        handled = api_->process_key(id, request.args[0], request.args[1]) != 0;
+        if (request.args[0] == XK_BackSpace && request.args[1] == kRimeControlModifier) {
+          // Rime's schema default only removes one syllable. Clear the full
+          // composition here so local or synced schemas cannot change this shortcut.
+          RIME_STRUCT(RimeStatus, status);
+          handled = api_->get_status(id, &status) != 0;
+          if (handled) {
+            handled = status.is_composing != 0;
+            api_->free_status(&status);
+          }
+          if (handled) api_->clear_composition(id);
+        } else {
+          handled = api_->process_key(id, request.args[0], request.args[1]) != 0;
+        }
         if (shift || global_ascii_) {
           const bool mode = api_->get_option(id, "ascii_mode") != 0;
-          show_mode_tip = shift && mode != before;
+          show_mode_tip = shift && mode != before && !(request.args[2] & 1);
           if (global_ascii_) {
             if (ui_.style().ssf_enabled && !shift && mode != ascii_)
               api_->set_option(id, "ascii_mode", ascii_);
@@ -446,8 +473,18 @@ class EngineHost {
     }
     state.menu_revision = session.menu_revision;
     if (active_ == request.session) {
-      mode_tip_pending_ = show_mode_tip && !state.composing;
-      if (mode_tip_pending_) has_caret_ = state.has_caret = false;
+      if (show_mode_tip) {
+        const int32_t feedback = request.args[request.command == Command::SetAscii ? 1 : 2];
+        const LONG x = request.args[3], y = request.args[4];
+        const RECT caret{x, y - 1, x + 1, y};
+        MONITORINFO monitor{sizeof(monitor)};
+        const auto foreground = GetForegroundWindow();
+        mode_tip_centered_ = !(feedback & kModeTipAtCaret) || !input_host::RectTouchesMonitor(caret);
+        if (!mode_tip_centered_)
+          mode_tip_anchor_ = caret;
+        else if (foreground && GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST), &monitor))
+          mode_tip_anchor_ = input_host::LowerCenterAnchor(monitor.rcWork, 72);
+      }
       frame_changed_ = true;
       SchedulePresent();
     }
@@ -459,6 +496,10 @@ class EngineHost {
     if (active_ && active_ == frame_.session) {
       if (tray_) tray_->UpdateMode(frame_.ascii);
       Present(frame_);
+      if (mode_tip_anchor_) {
+        ShowModeTip(frame_.ascii, *mode_tip_anchor_, mode_tip_centered_);
+        mode_tip_anchor_.reset();
+      }
     }
   }
 
@@ -590,10 +631,12 @@ class EngineHost {
   void Blur() {
     active_ = 0;
     has_caret_ = false;
-    mode_tip_pending_ = false;
+    placement_flags_ = 0;
+    mode_tip_anchor_.reset();
     rendered_menu_revision_ = 0;
     frame_ = {};
     ui_.Hide();
+    mode_ui_.Hide();
   }
 
   void SetActive(uint64_t token) {
@@ -610,12 +653,16 @@ class EngineHost {
   State Place(const Request& request) {
     if (active_ != request.session) return {};
     const RECT caret{request.args[0], request.args[1], request.args[2], request.args[3]};
-    const bool show_popup = request.args[4] != 0 && caret.bottom > caret.top;
-    const bool changed = has_caret_ != show_popup || !EqualRect(&caret_, &caret);
+    const bool show_popup = (request.args[4] & kVisiblePlacement) && caret.bottom > caret.top;
+    const int32_t flags = show_popup ? request.args[4] & (kCenterPlacement | kDetachedPlacement) : 0;
+    const bool changed = has_caret_ != show_popup || placement_flags_ != flags ||
+        !EqualRect(&caret_, &caret);
     caret_ = caret;
     has_caret_ = show_popup;
+    if (placement_flags_ != flags) frame_changed_ = true;
+    placement_flags_ = flags;
     if (!show_popup) rendered_menu_revision_ = 0;
-    if (changed || (show_popup && (frame_.composing || mode_tip_pending_) && !ui_.panel_hwnd()))
+    if (changed || (show_popup && frame_.composing && !ui_.panel_hwnd()))
       SchedulePresent();
     State acknowledgement;
     acknowledgement.session = request.session;
@@ -625,27 +672,16 @@ class EngineHost {
   }
 
   void Present(const State& state) {
-    if (!has_caret_ || (!state.composing && !mode_tip_pending_)) {
+    if (!has_caret_ || !state.composing) {
       rendered_menu_revision_ = 0;
       ui_.Hide();
       return;
     }
     const bool needs_window = !ui_.panel_hwnd();
     if (needs_window && !ui_.Create(nullptr)) return;
-    if (mode_tip_pending_) {
-      weasel::Status status;
-      status.ascii_mode = state.ascii;
-      status.show_mode_tip = true;
-      ui_.Update({}, status);
-      ui_.UpdateInputPosition(caret_);
-      ui_.ShowWithTimeout(3000);
-      mode_tip_pending_ = false;
-      rendered_menu_revision_ = 0;
-      return;
-    }
     if (frame_changed_ || needs_window || !ui_.IsShown()) {
       weasel::Context context;
-      if (!state.inline_preedit && !state.preedit.empty()) {
+      if ((!state.inline_preedit || (placement_flags_ & kDetachedPlacement)) && !state.preedit.empty()) {
         context.preedit.str = state.preedit;
         weasel::TextAttribute cursor;
         cursor.range.cursor = static_cast<int>((std::min)(static_cast<size_t>(state.caret), state.preedit.size()));
@@ -665,9 +701,22 @@ class EngineHost {
       ui_.Update(context, status);
       frame_changed_ = false;
     }
-    ui_.UpdateInputPosition(caret_);
+    ui_.UpdateInputPosition(caret_, (placement_flags_ & kCenterPlacement) != 0);
     ui_.Show();
     rendered_menu_revision_ = state.menu_revision;
+  }
+
+  void ShowModeTip(bool ascii, const RECT& anchor, bool centered) {
+    if (!mode_ui_.panel_hwnd()) {
+      mode_ui_.style() = ui_.style();
+      if (!mode_ui_.Create(nullptr)) return;
+    }
+    weasel::Status status;
+    status.ascii_mode = ascii;
+    status.show_mode_tip = true;
+    mode_ui_.Update({}, status);
+    mode_ui_.UpdateInputPosition(anchor, centered);
+    mode_ui_.ShowWithTimeout(1100);
   }
 
   void ReadStyle() {
@@ -730,6 +779,7 @@ class EngineHost {
   HWND window_ = nullptr;
   std::unique_ptr<TrayIcon> tray_;
   weasel::UI ui_;
+  weasel::UI mode_ui_;
   Sessions sessions_;
   State frame_;
   uint64_t active_ = 0;
@@ -737,7 +787,9 @@ class EngineHost {
   uint32_t rendered_menu_revision_ = 0;
   RECT caret_{};
   bool has_caret_ = false;
-  bool mode_tip_pending_ = false;
+  int32_t placement_flags_ = 0;
+  std::optional<RECT> mode_tip_anchor_;
+  bool mode_tip_centered_ = true;
   bool frame_changed_ = false;
   bool present_scheduled_ = false;
   bool global_ascii_ = false;
@@ -930,6 +982,23 @@ bool CollectSyncFiles(const fs::path& personal, const std::string& id,
   return !files.empty();
 }
 
+// librime's bulk sync enumerates existing local dictionaries. On a fresh
+// profile, restore one validated snapshot to create the DB before bulk merge.
+bool RestoreMissingUserDict(EngineHost& engine, const fs::path& profile) {
+  std::error_code error;
+  if (fs::exists(profile / L"rime_ice.userdb", error) || error) return !error;
+  const fs::path root = profile / L"sync";
+  if (!fs::exists(root, error)) return !error;
+  fs::path seed;
+  for (const auto& entry : fs::directory_iterator(root, error)) {
+    const auto candidate = entry.path() / L"rime_ice.userdb.txt";
+    if (fs::is_regular_file(candidate, error) && (seed.empty() || candidate < seed))
+      seed = candidate;
+    error.clear();
+  }
+  return !error && (seed.empty() || engine.RestoreUserDict(seed));
+}
+
 // Standalone user data sync: the profile is supplied explicitly, the desktop host
 // mutex is never taken, no window or tray is created and the TSF service is untouched.
 // The outcome is written to <profile>\sync-report.json because a windows-subsystem
@@ -956,11 +1025,14 @@ int RunSyncUserData(const fs::path& directory, const std::wstring& shared,
     // the regular service initialization only loads core, dict and gears.
     engine.Initialize(shared, personal.wstring(), true);
     installation_id = ReadInstallationId(personal);
-    synced = engine.SyncUserData();
+    const bool ready = RestoreMissingUserDict(engine, personal);
+    synced = ready && engine.SyncUserData();
     const bool exported =
         synced && CollectSyncFiles(personal, installation_id, files, sync_root);
     engine.Finalize();
-    if (!synced)
+    if (!ready)
+      error = "librime could not restore the first user dictionary";
+    else if (!synced)
       error = "librime rejected the user data sync";
     else if (!exported)
       error = "librime exported no *.userdb.txt";
@@ -1001,7 +1073,7 @@ int RunHost(HINSTANCE image) {
   auto shared = (fs::is_regular_file(runtime_data / L"default.yaml", runtime_error)
       ? runtime_data : directory / L"data").wstring();
   std::wstring personal;
-  std::wstring sync_user;
+  std::wstring sync_user, sync_deploy;
 
   int count = 0;
   const auto args = CommandLineToArgvW(GetCommandLineW(), &count);
@@ -1044,12 +1116,28 @@ int RunHost(HINSTANCE image) {
     else if (key == L"--shared-data" && i + 1 < count) shared = args[++i];
     else if (key == L"--user-data" && i + 1 < count) personal = args[++i];
     else if (key == L"--sync-user-data" && i + 1 < count) sync_user = args[++i];
+    else if (key == L"--deploy-sync-profile" && i + 1 < count) sync_deploy = args[++i];
     else valid = false;
   }
   LocalFree(args);
   if (!valid || (stop && deploy) || (desktop_update && (stop || deploy))) return 2;
   if (stop) return StopRunningHost();
   if (idle_stop) return StopRunningHost(true);
+  if (!sync_deploy.empty()) {
+    // The sync script holds the profile operation lock, and the live host has released this profile.
+    const fs::path profile(sync_deploy);
+    std::error_code error;
+    if (!profile.is_absolute() || !fs::is_directory(profile, error) ||
+        !fs::is_directory(shared, error)) return 2;
+    const auto guard = CreateFileW((profile / L".hanlin-librime.lock").c_str(),
+        GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+    if (guard == INVALID_HANDLE_VALUE) return 3;
+    const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const auto result = RunEngine(image, directory, shared, sync_deploy, true, false);
+    if (SUCCEEDED(initialized)) CoUninitialize();
+    CloseHandle(guard);
+    return result;
+  }
   if (!sync_user.empty()) {
     // One-shot user dictionary sync: explicit profile, no desktop host involvement.
     const fs::path profile(sync_user);

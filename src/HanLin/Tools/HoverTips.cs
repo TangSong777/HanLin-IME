@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
@@ -12,6 +13,8 @@ namespace HanLin.Tools
         private readonly Timer expire = new Timer { Interval = 6000 };
         private Control target;
         private string text;
+        private Func<Point, string> resolveText;
+        private readonly List<Control> placementChain = new List<Control>();
         private Bubble bubble;
         private bool disposed;
 
@@ -21,7 +24,6 @@ namespace HanLin.Tools
             delay.Tick += (sender, args) => ShowCurrent();
             expire.Tick += (sender, args) => Hide();
             owner.Deactivate += (sender, args) => Hide();
-            owner.VisibleChanged += (sender, args) => { if (!owner.Visible) Hide(); };
         }
 
         internal void Add(Control control, string hint)
@@ -30,7 +32,7 @@ namespace HanLin.Tools
             control.MouseLeave += (sender, args) => HideIfCurrent(control);
             control.MouseDown += (sender, args) => HideIfCurrent(control);
             control.KeyDown += (sender, args) => HideIfCurrent(control);
-            control.Disposed += (sender, args) => HideIfCurrent(control);
+            control.MouseWheel += (sender, args) => HideIfCurrent(control);
         }
 
         internal void AddGrid(DataGridView grid)
@@ -39,31 +41,59 @@ namespace HanLin.Tools
             grid.CellMouseEnter += (sender, args) =>
             {
                 if (args.RowIndex < 0 || args.ColumnIndex < 0) return;
-                var cell = grid[args.ColumnIndex, args.RowIndex];
-                var style = cell.InheritedStyle;
-                var value = Convert.ToString(cell.FormattedValue);
-                if (!string.IsNullOrEmpty(value) &&
-                    TextRenderer.MeasureText(value, style.Font ?? grid.Font).Width >
-                    cell.Size.Width - style.Padding.Horizontal)
-                    Start(grid, value);
+                int column = args.ColumnIndex, row = args.RowIndex;
+                Start(grid, null, cursor => GridTextAt(grid, cursor, column, row));
             };
             grid.CellMouseLeave += (sender, args) => HideIfCurrent(grid);
+            grid.MouseLeave += (sender, args) => HideIfCurrent(grid);
             grid.CellMouseDown += (sender, args) => HideIfCurrent(grid);
             grid.Scroll += (sender, args) => HideIfCurrent(grid);
+            grid.ColumnWidthChanged += (sender, args) => HideIfCurrent(grid);
             grid.KeyDown += (sender, args) => HideIfCurrent(grid);
+            grid.MouseWheel += (sender, args) => HideIfCurrent(grid);
         }
 
-        private void Start(Control control, string hint)
+        private static string GridTextAt(DataGridView grid, Point cursor, int column, int row)
+        {
+            var point = grid.PointToClient(cursor);
+            var hit = grid.HitTest(point.X, point.Y);
+            if (hit.Type != DataGridViewHitTestType.Cell || hit.ColumnIndex != column || hit.RowIndex != row)
+                return null;
+            var cell = grid[column, row];
+            var value = Convert.ToString(cell.FormattedValue);
+            if (string.IsNullOrEmpty(value)) return null;
+
+            var style = cell.InheritedStyle;
+            int width = grid.GetCellDisplayRectangle(column, row, true).Width - style.Padding.Horizontal;
+            using (var dc = grid.CreateGraphics())
+                return TextRenderer.MeasureText(dc, value, style.Font ?? grid.Font, Size.Empty, TextFormatFlags.NoPrefix).Width > width
+                    ? value : null;
+        }
+
+        private void Start(Control control, string hint, Func<Point, string> resolver = null)
         {
             if (disposed) return;
             Hide();
             if (!control.Enabled) return;
             target = control;
             text = hint;
+            resolveText = resolver;
+            for (var parent = control; parent != null; parent = parent.Parent)
+            {
+                placementChain.Add(parent);
+                parent.LocationChanged += OnPlacementChanged;
+                parent.SizeChanged += OnPlacementChanged;
+                parent.ParentChanged += OnPlacementChanged;
+                parent.EnabledChanged += OnPlacementChanged;
+                parent.VisibleChanged += OnPlacementChanged;
+                parent.Disposed += OnPlacementChanged;
+            }
             delay.Start();
         }
 
-        private void HideIfCurrent(Control control)
+        private void OnPlacementChanged(object sender, EventArgs args) { Hide(); }
+
+        internal void HideIfCurrent(Control control)
         {
             if (target == control) Hide();
         }
@@ -72,15 +102,29 @@ namespace HanLin.Tools
         {
             delay.Stop();
             var cursor = Control.MousePosition;
-            if (target == null || target.IsDisposed || !target.Visible || !owner.Visible ||
-                !target.RectangleToScreen(target.ClientRectangle).Contains(cursor))
+            if (target == null || !owner.Visible || !IsInsideAnchor(cursor))
+            {
+                Hide();
+                return;
+            }
+            string currentText = resolveText == null ? text : resolveText(cursor);
+            if (string.IsNullOrEmpty(currentText))
             {
                 Hide();
                 return;
             }
             if (bubble == null) bubble = new Bubble();
-            bubble.ShowAt(owner, text, cursor, target.DeviceDpi);
+            bubble.ShowAt(owner, target, currentText, cursor);
             expire.Start();
+        }
+
+        private bool IsInsideAnchor(Point cursor)
+        {
+            foreach (var control in placementChain)
+                if (control.IsDisposed || !control.Visible || !control.Enabled ||
+                    !control.RectangleToScreen(control.ClientRectangle).Contains(cursor))
+                    return false;
+            return true;
         }
 
         private void Hide()
@@ -89,6 +133,18 @@ namespace HanLin.Tools
             delay.Stop();
             expire.Stop();
             target = null;
+            text = null;
+            resolveText = null;
+            foreach (var control in placementChain)
+            {
+                control.LocationChanged -= OnPlacementChanged;
+                control.SizeChanged -= OnPlacementChanged;
+                control.ParentChanged -= OnPlacementChanged;
+                control.EnabledChanged -= OnPlacementChanged;
+                control.VisibleChanged -= OnPlacementChanged;
+                control.Disposed -= OnPlacementChanged;
+            }
+            placementChain.Clear();
             if (bubble != null && !bubble.IsDisposed) bubble.Hide();
         }
 
@@ -134,15 +190,17 @@ namespace HanLin.Tools
                 }
             }
 
-            internal void ShowAt(Form owner, string text, Point cursor, int dpi)
+            internal void ShowAt(Form owner, Control target, string text, Point cursor)
             {
                 message = text;
-                this.dpi = dpi;
+                dpi = target.DeviceDpi;
                 int horizontal = Theme.Scale(10, dpi), vertical = Theme.Scale(7, dpi);
                 var screen = Screen.FromPoint(cursor).WorkingArea;
                 screen.Inflate(-4, -4);
                 int maxText = Math.Max(1, Math.Min(Theme.Scale(280, dpi), screen.Width - 2 * horizontal));
-                var measured = TextRenderer.MeasureText(text, Font, new Size(maxText, screen.Height), TextFlags);
+                Size measured;
+                using (var dc = target.CreateGraphics())
+                    measured = TextRenderer.MeasureText(dc, text, Font, new Size(maxText, screen.Height), TextFlags);
                 ClientSize = new Size(Math.Min(maxText, measured.Width) + 2 * horizontal,
                     Math.Min(screen.Height, measured.Height + 2 * vertical));
                 var previous = Region;

@@ -63,16 +63,18 @@ if(HANLIN_BUILD_HOST)
     NO_DEFAULT_PATH REQUIRED)
   set(tools "${CMAKE_CURRENT_SOURCE_DIR}/Tools")
   configure_file("${tools}/AssemblyInfo.cs.in" HanLinToolsAssemblyInfo.cs @ONLY)
-  set(tools_sources "${tools}/HostActions.cs" "${tools}/Program.cs" "${tools}/Theme.cs" "${tools}/HoverTips.cs"
+  set(tools_sources "${tools}/HostActions.cs" "${tools}/Program.cs" "${tools}/Theme.cs" "${tools}/StatsWindow.cs" "${tools}/HoverTips.cs" "${tools}/SettingsViewport.cs"
     "${tools}/TrayMenu.cs" "${tools}/SyncWindow.cs" "${tools}/TypingStats.cs" "${tools}/Windows.cs" "${tools}/WordStore.cs")
   set(tools_exe "${CMAKE_CURRENT_BINARY_DIR}/HanLinTools.exe")
   set(tools_version "${CMAKE_CURRENT_BINARY_DIR}/HanLinToolsAssemblyInfo.cs")
   set(tools_references /reference:System.dll /reference:System.Core.dll
-    /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll
+    /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:System.Xaml.dll
     "/reference:$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/WPF/WindowsBase.dll"
     "/reference:$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/WPF/PresentationCore.dll"
     "/reference:$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319/WPF/PresentationFramework.dll")
   set(tools_icon "${CMAKE_CURRENT_SOURCE_DIR}/icons/hanlin.ico")
+  set(tools_stats_layout "${tools}/StatsWindow.xaml")
+  cmake_path(NATIVE_PATH tools_stats_layout tools_stats_layout_native)
   set(tools_native_sources)
   foreach(file IN LISTS tools_sources tools_version)
     cmake_path(NATIVE_PATH file native)
@@ -81,9 +83,10 @@ if(HANLIN_BUILD_HOST)
   add_custom_command(OUTPUT "${tools_exe}" "${tools_exe}.config"
     COMMAND "${HANLIN_CSC}" /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64
       "${tools_references}" "/win32icon:${tools_icon}" "/win32manifest:${tools}/HanLinTools.manifest"
+      "/resource:${tools_stats_layout_native},HanLin.Tools.StatsWindow.xaml"
       "/out:${tools_exe}" ${tools_native_sources}
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${tools}/HanLinTools.exe.config" "${tools_exe}.config"
-    DEPENDS ${tools_sources} "${tools_version}" "${tools_icon}"
+    DEPENDS ${tools_sources} "${tools_version}" "${tools_icon}" "${tools_stats_layout}"
       "${tools}/HanLinTools.manifest" "${tools}/HanLinTools.exe.config"
     COMMAND_EXPAND_LISTS VERBATIM)
   add_custom_target(hanlin_desktop ALL DEPENDS "${tools_exe}" "${tools_exe}.config")
@@ -109,4 +112,12 @@ if(HANLIN_BUILD_REGRESSION)
   add_executable(HanLinSyncProbe ../test/TestHanLin/SyncProbe.cpp)
   hanlin_native(HanLinSyncProbe)
   target_include_directories(HanLinSyncProbe PRIVATE ../include ../../reference/librime-reference/include)
+
+  if(HANLIN_BUILD_HOST)
+    add_executable(HanLinCandidateWheelRegression ../test/TestHanLin/CandidateWheelRegression.cpp)
+    hanlin_native(HanLinCandidateWheelRegression)
+    target_include_directories(HanLinCandidateWheelRegression PRIVATE ../include "${BOOST_ROOT}")
+    target_link_libraries(HanLinCandidateWheelRegression PRIVATE hanlin_panel
+      shlwapi shell32 ole32 uuid gdiplus d2d1 dwrite dwmapi comctl32 gdi32 imm32 usp10)
+  endif()
 endif()
