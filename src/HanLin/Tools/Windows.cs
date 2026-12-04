@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -10,121 +11,6 @@ using System.Windows.Forms;
 namespace HanLin.Tools
 {
     internal enum Action { None, Stats, Words, Settings, Data, CloudSync }
-
-    internal sealed class StatsWindow : HanLinForm
-    {
-        private readonly HostActions host;
-        private readonly Label[] totals = new Label[4];
-        private readonly Label summary = Theme.Label("", Theme.Small, Theme.Muted);
-        private readonly Label footer = Theme.Label("", Theme.Small, Theme.Muted);
-        private readonly DataGridView rows = Theme.Grid();
-        private readonly InkButton[] ranges = new InkButton[3];
-        private readonly int[] days = { 7, 14, 30 };
-        private TypingStats stats;
-        private int range = 14;
-        private long peak;
-
-        internal StatsWindow(HostActions host) : base("打字统计", new Size(700, 610))
-        {
-            this.host = host;
-            var layout = Theme.Layout(1, 28, 82, 46, 0, 28);
-            layout.Controls.Add(summary, 0, 0);
-            var metrics = Theme.Layout(4, 0);
-            var names = new[] { "今日", "本周", "本月", "总计" };
-            for (int i = 0; i < totals.Length; i++)
-            {
-                var tile = Theme.Layout(1, 26, 0);
-                tile.BackColor = i == 0 ? Theme.Tint : Theme.Paper;
-                tile.Margin = new Padding(0, 2, 7, 5);
-                tile.Padding = new Padding(10, 5, 6, 5);
-                tile.Controls.Add(Theme.Label(names[i], Theme.Small, Theme.Muted), 0, 0);
-                totals[i] = Theme.Label("", Theme.Heading);
-                tile.Controls.Add(totals[i], 0, 1);
-                metrics.Controls.Add(tile, i, 0);
-            }
-            layout.Controls.Add(metrics, 0, 1);
-            var toolbar = Theme.Layout(5, 0);
-            toolbar.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
-            toolbar.Controls.Add(Theme.Label("每日趋势"), 0, 0);
-            for (int i = 0; i < days.Length; i++)
-            {
-                int selected = days[i];
-                ranges[i] = new InkButton(selected + " 天");
-                ranges[i].Click += (sender, args) => { range = selected; RenderRange(); };
-                toolbar.ColumnStyles[i + 1] = new ColumnStyle(SizeType.Absolute, 66);
-                toolbar.Controls.Add(ranges[i], i + 1, 0);
-            }
-            var refresh = new InkButton("刷新");
-            refresh.Click += (sender, args) => Reload();
-            toolbar.ColumnStyles[4] = new ColumnStyle(SizeType.Absolute, 76);
-            toolbar.Controls.Add(refresh, 4, 0);
-            layout.Controls.Add(toolbar, 0, 2);
-            Tips.AddGrid(rows);
-            rows.AccessibleName = "每日打字统计";
-            rows.Columns.Add("date", "日期");
-            rows.Columns.Add("count", "字数");
-            rows.Columns.Add("trend", "趋势");
-            rows.Columns[0].FillWeight = 28;
-            rows.Columns[1].FillWeight = 24;
-            rows.Columns[2].FillWeight = 48;
-            rows.Columns[1].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
-            rows.CellPainting += DrawBar;
-            layout.Controls.Add(rows, 0, 3);
-            layout.Controls.Add(footer, 0, 4);
-            Body.Controls.Add(layout);
-            Reload();
-        }
-
-        private void Reload()
-        {
-            stats = host.Stats();
-            var counts = new[] { stats.Today, stats.Week, stats.Month, stats.Total };
-            for (int i = 0; i < totals.Length; i++)
-                totals[i].Text = counts[i].ToString("N0");
-            summary.Text = "截至 " + stats.Date.ToString("yyyy-MM-dd");
-            RenderRange();
-        }
-
-        private void RenderRange()
-        {
-            for (int i = 0; i < ranges.Length; i++)
-            {
-                var button = ranges[i];
-                button.Selected = days[i] == range;
-                button.AccessibleDescription = button.Selected ? "当前时间范围" : "";
-                button.Invalidate();
-            }
-            var dates = Enumerable.Range(0, range).Select(offset => stats.Date.AddDays(-offset)).ToArray();
-            peak = dates.Select(day => stats.On(day)).Max();
-            rows.Rows.Clear();
-            foreach (DateTime day in dates)
-            {
-                long count = stats.On(day);
-                int row = rows.Rows.Add(day.ToString("yyyy-MM-dd"), count.ToString("N0"), "");
-                rows.Rows[row].Tag = count;
-            }
-            rows.ClearSelection();
-            footer.Text = peak == 0 ? "这段时间暂无打字记录" : "近 " + range + " 天 · 单日最高 " + peak.ToString("N0") + " 字";
-        }
-
-        private void DrawBar(object sender, DataGridViewCellPaintingEventArgs e)
-        {
-            if (e.RowIndex < 0 || e.ColumnIndex != 2 || peak == 0 ||
-                !(rows.Rows[e.RowIndex].Tag is long) || (long)rows.Rows[e.RowIndex].Tag == 0)
-                return;
-            e.PaintBackground(e.ClipBounds, true);
-            var bar = Rectangle.Inflate(e.CellBounds, -Theme.Scale(10, DeviceDpi), -Theme.Scale(8, DeviceDpi));
-            if (bar.Width > 0 && bar.Height > 0)
-            {
-                bar.Width = Math.Max(2, (int)Math.Round(bar.Width * ((long)rows.Rows[e.RowIndex].Tag / (double)peak)));
-                using (var brush = new SolidBrush(Theme.Accent))
-                using (var path = Theme.Rounded(bar, bar.Height / 2))
-                    e.Graphics.FillPath(brush, path);
-            }
-            e.Paint(e.ClipBounds, DataGridViewPaintParts.Border | DataGridViewPaintParts.Focus);
-            e.Handled = true;
-        }
-    }
 
     internal sealed class WordWindow : HanLinForm
     {
@@ -139,6 +25,9 @@ namespace HanLin.Tools
         private readonly InkButton save = new InkButton("添加", true);
         private readonly InkButton delete = new InkButton("删除");
         private WordSnapshot snapshot;
+        private WordEntry[] visibleEntries = new WordEntry[0];
+        private int sortColumn = -1;
+        private bool sortAscending = true;
         private WordEntry selected;
         private bool busy;
 
@@ -166,6 +55,15 @@ namespace HanLin.Tools
             table.Columns.Add("word", "标准词");
             table.Columns.Add("code", "编码");
             table.Columns.Add("weight", "权重");
+            table.VirtualMode = true;
+            foreach (DataGridViewColumn column in table.Columns)
+                column.SortMode = DataGridViewColumnSortMode.Programmatic;
+            table.CellValueNeeded += (sender, args) =>
+            {
+                if (args.RowIndex >= 0 && args.RowIndex < visibleEntries.Length)
+                    args.Value = CellText(visibleEntries[args.RowIndex], args.ColumnIndex);
+            };
+            table.ColumnHeaderMouseClick += SortByColumn;
             table.Columns[0].FillWeight = table.Columns[1].FillWeight = 43;
             table.Columns[2].FillWeight = 14;
             table.Margin = new Padding(0, 4, 8, 3);
@@ -218,12 +116,19 @@ namespace HanLin.Tools
             layout.Controls.Add(footer, 0, 2);
             Body.Controls.Add(layout);
             search.TextChanged += (sender, args) => RenderRows();
-            table.CellClick += (sender, args) => { if (args.RowIndex >= 0) SelectWord((WordEntry)table.Rows[args.RowIndex].Tag); };
+            table.CellClick += (sender, args) =>
+            {
+                if (args.RowIndex >= 0 && args.RowIndex < visibleEntries.Length)
+                    SelectWord(visibleEntries[args.RowIndex]);
+            };
             table.KeyDown += (sender, args) =>
             {
-                if (args.KeyCode == Keys.Enter && table.CurrentRow != null)
+                if (args.KeyCode == Keys.Enter && visibleEntries.Length > 0)
                 {
-                    SelectWord((WordEntry)table.CurrentRow.Tag);
+                    if (table.CurrentCell == null) table.CurrentCell = table.Rows[0].Cells[0];
+                    int row = table.CurrentCell.RowIndex;
+                    table.Rows[row].Selected = true;
+                    SelectWord(visibleEntries[row]);
                     word.Focus();
                     args.SuppressKeyPress = true;
                 }
@@ -246,24 +151,66 @@ namespace HanLin.Tools
         private void Reload()
         {
             snapshot = host.Words.Read();
-            RenderRows();
             SelectWord(null);
+            RenderRows();
         }
 
         private void RenderRows()
         {
             if (snapshot == null) return;
+            Tips.HideIfCurrent(table);
             string query = search.Text.Trim();
-            table.Rows.Clear();
-            foreach (var entry in snapshot.Entries.Where(item =>
-                item.Word.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                item.Code.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
+            IEnumerable<WordEntry> entries = snapshot.Entries;
+            if (query.Length > 0)
+                entries = entries.Where(item => item.Word.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    item.Code.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (sortColumn >= 0)
             {
-                int index = table.Rows.Add(entry.Word, entry.Code, entry.Weight);
-                table.Rows[index].Tag = entry;
+                Func<WordEntry, string> key = entry => CellText(entry, sortColumn);
+                entries = sortAscending ? entries.OrderBy(key, StringComparer.CurrentCulture)
+                    : entries.OrderByDescending(key, StringComparer.CurrentCulture);
             }
+            visibleEntries = entries as WordEntry[] ?? entries.ToArray();
+            int column = table.CurrentCell != null ? table.CurrentCell.ColumnIndex : 0;
+            // A large drop in RowCount removes virtual rows one at a time.
+            if (table.RowCount - visibleEntries.Length > visibleEntries.Length)
+                table.Rows.Clear();
+            table.RowCount = visibleEntries.Length;
             table.ClearSelection();
-            ShowStatus(table.Rows.Count + " 条词条");
+            int editing = selected == null ? -1 : Array.FindIndex(visibleEntries, entry => entry.Key == selected.Key);
+            if (editing >= 0)
+            {
+                table.CurrentCell = table.Rows[editing].Cells[column];
+                table.Rows[editing].Selected = true;
+            }
+            else
+            {
+                table.CurrentCell = null;
+            }
+            table.Invalidate();
+            ShowStatus(visibleEntries.Length + " 条词条" +
+                (selected != null && editing < 0 ? " · 当前词条不在筛选结果中" : ""));
+        }
+
+        private void SortByColumn(object sender, DataGridViewCellMouseEventArgs args)
+        {
+            if (args.Button != MouseButtons.Left || args.ColumnIndex < 0) return;
+            if (sortColumn >= 0) table.Columns[sortColumn].HeaderCell.SortGlyphDirection = SortOrder.None;
+            sortAscending = sortColumn != args.ColumnIndex || !sortAscending;
+            sortColumn = args.ColumnIndex;
+            RenderRows();
+            table.Columns[sortColumn].HeaderCell.SortGlyphDirection = sortAscending ? SortOrder.Ascending : SortOrder.Descending;
+        }
+
+        private static string CellText(WordEntry entry, int column)
+        {
+            switch (column)
+            {
+                case 0: return entry.Word;
+                case 1: return entry.Code;
+                case 2: return entry.Weight;
+                default: return "";
+            }
         }
 
         private void SelectWord(WordEntry entry)
@@ -276,14 +223,19 @@ namespace HanLin.Tools
             save.Text = entry == null ? "添加" : "保存";
             save.AccessibleName = save.Text;
             delete.Enabled = entry != null;
+            if (entry == null)
+            {
+                table.CurrentCell = null;
+                table.ClearSelection();
+            }
         }
 
         private void ChangeWord(bool remove)
         {
             snapshot = host.Words.Edit(snapshot.Revision, selected == null ? null : selected.Key,
                 remove, word.Text, code.Text, weight.Text);
-            RenderRows();
             SelectWord(null);
+            RenderRows();
             ShowStatus(remove ? "词条已删除，部署后生效。" : "词条已保存，部署后生效。");
         }
 
@@ -359,13 +311,20 @@ namespace HanLin.Tools
 
     internal sealed class SettingsWindow : HanLinForm
     {
-        internal SettingsWindow(HostActions host) : base("设置", new Size(600, 454))
+        internal SettingsWindow(HostActions host, Screen screen = null) : base("设置", new Size(600, 454))
         {
             Text = "寒淋输入法 · 设置";
+            var work = (screen ?? Screen.FromPoint(Cursor.Position)).WorkingArea;
+            StartPosition = FormStartPosition.Manual;
+            Location = work.Location;
             Body.Padding = new Padding(20, 12, 20, 14);
             var layout = Theme.Layout(1, 0, 12, 36);
             var tabs = new SettingsTabs { Dock = DockStyle.Fill, Margin = Padding.Empty };
             layout.Controls.Add(tabs, 0, 0);
+            var saveError = Theme.Label("", Theme.Small, Theme.Alert);
+            saveError.AccessibleRole = AccessibleRole.Alert;
+            saveError.Visible = false;
+            layout.Controls.Add(saveError, 0, 1);
 
             var general = AddSection(tabs, "常规", 24, 29, 44, 34, 0);
             general.Controls.Add(Theme.Label("输入方案", Theme.Small, Theme.Muted), 0, 0);
@@ -379,9 +338,12 @@ namespace HanLin.Tools
 
             var appearance = AddSection(tabs, "外观", 30, 29, 29, 29, 34, 0);
             appearance.Controls.Add(Theme.Label("候选窗", Theme.Heading), 0, 0);
-            var localSkin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            var profileSkin = Path.Combine(host.DirectoryPath, "Skin", "skin.ini");
+            var sharedSkin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "HanLin", "Skin", "skin.ini");
-            appearance.Controls.Add(Theme.Label(File.Exists(localSkin) ? "主题 · 本机 SSF 皮肤" : "主题 · HanLin 暖白珊瑚"), 0, 1);
+            string skinName = File.Exists(profileSkin) ? "用户目录皮肤" :
+                File.Exists(sharedSkin) ? "系统共享皮肤" : "HanLin 暖白珊瑚";
+            appearance.Controls.Add(Theme.Label("主题 · " + skinName), 0, 1);
             appearance.Controls.Add(Theme.Label("字体 · 宋体 / Arial"), 0, 2);
             appearance.Controls.Add(Theme.Label("基准字号 · 16 px，随 Windows 显示缩放"), 0, 3);
             appearance.Controls.Add(Theme.Label("已有本机皮肤会优先加载。", Theme.Small, Theme.Muted), 0, 4);
@@ -392,10 +354,7 @@ namespace HanLin.Tools
             directory.ReadOnly = true;
             directory.Text = host.DirectoryPath;
             data.Controls.Add(directory, 0, 1);
-            var buttons = Theme.Layout(3, 0);
-            buttons.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 152);
-            buttons.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 152);
-            buttons.ColumnStyles[2] = new ColumnStyle(SizeType.Percent, 100);
+            var buttons = ActionRow(304, 50);
             Add(buttons, 0, "打开数据文件夹", () => {
                 Directory.CreateDirectory(host.DirectoryPath);
                 using (Process.Start(new ProcessStartInfo(host.DirectoryPath) { UseShellExecute = true })) { }
@@ -403,26 +362,17 @@ namespace HanLin.Tools
             Add(buttons, 1, "编辑进阶配置…", () => Edit(host, "hanlin.custom.yaml"));
             data.Controls.Add(buttons, 0, 2);
             data.Controls.Add(Theme.Label("这里保存用户词库、方案配置和本地打字统计。", Theme.Small, Theme.Muted), 0, 3);
-            var cloudRow = Theme.Layout(2, 0);
-            cloudRow.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 152);
-            cloudRow.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 216);
+            var cloudRow = ActionRow(368, 41);
             var cloud = new InkButton("云同步…");
             cloud.Click += (sender, args) => { using (var window = new SyncWindow(host)) window.ShowDialog(this); };
             cloudRow.Controls.Add(cloud, 0, 0);
-            var autoSync = new InkButton(host.AutoSyncEnabled ? "每日自动同步：开启" : "每日自动同步：关闭");
+            bool initialAutoSync = host.AutoSyncEnabled;
+            bool autoSyncEnabled = initialAutoSync;
+            var autoSync = new InkButton(AutoSyncText(autoSyncEnabled));
             autoSync.Click += (sender, args) =>
             {
-                try
-                {
-                    host.SetAutoSync(!host.AutoSyncEnabled);
-                    autoSync.Text = host.AutoSyncEnabled ? "每日自动同步：开启" : "每日自动同步：关闭";
-                    autoSync.AccessibleName = autoSync.Text;
-                }
-                catch (Exception error)
-                {
-                    if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
-                    Notice.Show(this, "无法保存自动同步设置", error.Message);
-                }
+                autoSyncEnabled = !autoSyncEnabled;
+                autoSync.Text = autoSync.AccessibleName = AutoSyncText(autoSyncEnabled);
             };
             cloudRow.Controls.Add(autoSync, 1, 0);
             data.Controls.Add(cloudRow, 0, 4);
@@ -432,23 +382,66 @@ namespace HanLin.Tools
             about.Controls.Add(Theme.Label("版本 " + Application.ProductVersion, Theme.Small, Theme.Muted), 0, 1);
             about.Controls.Add(Theme.Label("Ctrl+F   在词库管理中搜索词条"), 0, 2);
 
-            var footer = Theme.Layout(2, 0);
+            var footer = Theme.Layout(4, 0);
             footer.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
             footer.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 84);
-            var close = new InkButton("关闭", true) { Margin = Padding.Empty };
-            close.Click += (sender, args) => Close();
-            AcceptButton = close;
-            footer.Controls.Add(close, 1, 0);
+            footer.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 8);
+            footer.ColumnStyles[3] = new ColumnStyle(SizeType.Absolute, 84);
+            var cancel = new InkButton("取消") { Margin = Padding.Empty };
+            cancel.Click += (sender, args) => Close();
+            var save = new InkButton("保存", true) { Margin = Padding.Empty };
+            save.Click += (sender, args) =>
+            {
+                try
+                {
+                    if (autoSyncEnabled != initialAutoSync && autoSyncEnabled != host.AutoSyncEnabled)
+                        host.SetAutoSync(autoSyncEnabled);
+                    Close();
+                }
+                catch (Exception error)
+                {
+                    if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+                    saveError.Text = "无法保存自动同步设置。请检查数据文件夹的权限或占用，再试一次。";
+                    layout.RowStyles[1].Height = Theme.Scale(36, DeviceDpi);
+                    saveError.Visible = true;
+                }
+            };
+            AcceptButton = save;
+            footer.Controls.Add(cancel, 1, 0);
+            footer.Controls.Add(save, 3, 0);
             layout.Controls.Add(footer, 0, 2);
             Body.Controls.Add(layout);
+            Load += (sender, args) =>
+            {
+                int margin = Theme.Scale(24, DeviceDpi);
+                int width = Math.Min(Width, Math.Max(1, work.Width - margin));
+                int height = Math.Min(Height, Math.Max(1, work.Height - margin));
+                Bounds = new Rectangle(work.X + (work.Width - width) / 2,
+                    work.Y + (work.Height - height) / 2, width, height);
+            };
             Shown += (sender, args) => tabs.FocusCurrentTab();
+        }
+
+        private static TableLayoutPanel ActionRow(int maxWidth, int firstPercent)
+        {
+            var row = Theme.Layout(2, 0);
+            row.MaximumSize = new Size(maxWidth, 0);
+            row.ColumnStyles[0].Width = firstPercent;
+            row.ColumnStyles[1].Width = 100 - firstPercent;
+            return row;
+        }
+
+        private static string AutoSyncText(bool enabled)
+        {
+            return enabled ? "每日自动同步：开启" : "每日自动同步：关闭";
         }
 
         private static TableLayoutPanel AddSection(SettingsTabs tabs, string title, params float[] rows)
         {
             var fields = Theme.Layout(1, rows);
             fields.Padding = new Padding(0, 16, 4, 8);
-            tabs.AddPage(title, fields);
+            fields.Height = (int)rows.Sum() + fields.Padding.Vertical;
+            tabs.AddPage(title, new SettingsViewport(fields));
             return fields;
         }
 
@@ -485,6 +478,7 @@ namespace HanLin.Tools
                 Controls.Add(pages);
                 Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Line });
                 Controls.Add(bar);
+                bar.SizeChanged += (sender, args) => FitTabWidths();
             }
 
             internal void AddPage(string title, Control page)
@@ -498,6 +492,17 @@ namespace HanLin.Tools
                     if (chip.Checked) page.BringToFront();
                 };
                 if (bar.Controls.Count == 1) chip.Checked = true;
+                FitTabWidths();
+            }
+
+            private void FitTabWidths()
+            {
+                int count = bar.Controls.Count;
+                if (count == 0 || bar.ClientSize.Width == 0) return;
+                int slot = bar.ClientSize.Width / count;
+                int preferred = Theme.Scale(72, bar.DeviceDpi);
+                foreach (Control tab in bar.Controls)
+                    tab.Width = Math.Max(1, Math.Min(preferred, slot - tab.Margin.Horizontal));
             }
 
             internal void FocusCurrentTab()
@@ -565,20 +570,43 @@ namespace HanLin.Tools
 
         private static DialogResult Display(Form owner, string title, string text, string action, bool cancel)
         {
-            using (var window = new HanLinForm(title, new Size(468, 219)))
+            using (var window = new HanLinForm(title, new Size(468, 255)) { ShowInTaskbar = false })
             {
-                if (owner != null) window.StartPosition = FormStartPosition.CenterParent;
-                var layout = Theme.Layout(1, 0, 42);
-                layout.Controls.Add(Theme.Label(text), 0, 0);
-                var controls = Theme.Layout(cancel ? 2 : 1, 0);
-                var ok = new InkButton(action, true) { DialogResult = DialogResult.OK };
-                controls.Controls.Add(ok, controls.ColumnCount - 1, 0);
+                window.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
+                var message = Theme.Label(text);
+                message.AutoEllipsis = false;
+                message.TextAlign = ContentAlignment.TopLeft;
+                var viewport = new SettingsViewport(message, fitContentHeight: true, railName: "说明滚动条");
+                var layout = Theme.Layout(1, 0, 44);
+                layout.Controls.Add(viewport, 0, 0);
+                var controls = new FlowLayoutPanel {
+                    Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
+                    WrapContents = false, Margin = Padding.Empty
+                };
+                var ok = new InkButton(action, true) { DialogResult = DialogResult.OK, Size = new Size(88, 33), Dock = DockStyle.None };
+                controls.Controls.Add(ok);
+                InkButton defaultButton = ok;
                 if (cancel)
                 {
-                    var no = new InkButton("取消") { DialogResult = DialogResult.Cancel };
-                    controls.Controls.Add(no, 0, 0);
+                    var no = new InkButton("取消") { DialogResult = DialogResult.Cancel, Size = new Size(88, 33), Dock = DockStyle.None };
+                    controls.Controls.Add(no);
                     window.CancelButton = no;
+                    defaultButton = no;
                 }
+                window.AcceptButton = defaultButton;
+                window.Shown += (sender, args) => defaultButton.Focus();
+                window.Load += (sender, args) =>
+                {
+                    var work = (owner == null ? Screen.FromControl(window) : Screen.FromControl(owner)).WorkingArea;
+                    int inset = Theme.Scale(8, window.DeviceDpi);
+                    work.Inflate(-inset, -inset);
+                    window.Size = new Size(Math.Min(window.Width, work.Width), Math.Min(window.Height, work.Height));
+                    var anchor = owner == null ? work : owner.Bounds;
+                    int x = anchor.Left + (anchor.Width - window.Width) / 2;
+                    int y = anchor.Top + (anchor.Height - window.Height) / 2;
+                    window.Location = new Point(Math.Max(work.Left, Math.Min(x, work.Right - window.Width)),
+                        Math.Max(work.Top, Math.Min(y, work.Bottom - window.Height)));
+                };
                 layout.Controls.Add(controls, 0, 1);
                 window.Body.Controls.Add(layout);
                 return window.ShowDialog(owner);

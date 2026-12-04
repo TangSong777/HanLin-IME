@@ -220,8 +220,12 @@ void UI::Refresh() {
 }
 
 void UI::UpdateInputPosition(RECT const& rc) {
+  UpdateInputPosition(rc, false);
+}
+
+void UI::UpdateInputPosition(RECT const& rc, bool centered) {
   if (pimpl_ && pimpl_->panel.IsWindow()) {
-    pimpl_->panel.MoveTo(rc);
+    pimpl_->panel.MoveTo(rc, centered);
   }
 }
 

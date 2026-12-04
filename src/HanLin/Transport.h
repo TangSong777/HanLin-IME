@@ -28,6 +28,12 @@ enum class Command : uint32_t {
 
 constexpr uint32_t kProtocolVersion = 2;
 constexpr uint32_t kMaxCandidates = 64;
+// Place uses args[4]. Older hosts interpret any nonzero value as visible.
+constexpr int32_t kVisiblePlacement = 1;
+constexpr int32_t kCenterPlacement = 2;
+constexpr int32_t kDetachedPlacement = 4;
+// Key args[2] and SetAscii args[1] use bit 1 to carry a caret at args[3..4].
+constexpr int32_t kModeTipAtCaret = 2;
 constexpr UINT kCandidateAction = WM_APP + 24;
 constexpr wchar_t kClientWindowClass[] = L"HanLinTipEvents";
 

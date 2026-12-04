@@ -9,10 +9,28 @@ namespace HanLin.Tools
 {
     internal static class Theme
     {
+        internal const int WindowStroke = 2;
+        internal const int WindowRadius = 11;
+
+        internal static bool MotionEnabled
+        {
+            get
+            {
+                return !SystemInformation.HighContrast &&
+                    System.Windows.SystemParameters.ClientAreaAnimation &&
+                    System.Windows.SystemParameters.UIEffects;
+            }
+        }
+
         internal static readonly Color Paper = ColorFor("#FFFCF9", SystemColors.Window);
+        internal static readonly Color Workspace = ColorFor("#F4EFEA", SystemColors.Window);
+        internal static readonly Color SecondaryPaper = ColorFor("#FBF6F1", SystemColors.Window);
+        internal static readonly Color ScrollThumb = ColorFor("#DCCCC2", SystemColors.WindowText);
+        internal static readonly Color ScrollThumbHover = ColorFor("#BA9F94", SystemColors.Highlight);
         internal static readonly Color Ink = ColorFor("#3C3C3C", SystemColors.WindowText);
         internal static readonly Color Muted = ColorFor("#736460", SystemColors.WindowText);
         internal static readonly Color Edge = ColorFor("#E2DFDD", SystemColors.WindowText);
+        internal static readonly Color WindowEdge = ColorFor("#A77A72", SystemColors.WindowText);
         internal static readonly Color Line = ColorFor("#F1EFEC", SystemColors.WindowText);
         internal static readonly Color Accent = ColorFor("#E48887", SystemColors.Highlight);
         internal static readonly Color AccentInk = ColorFor("#000000", SystemColors.HighlightText);
@@ -47,9 +65,9 @@ namespace HanLin.Tools
 
         internal static int Scale(int dip, int dpi) { return (int)Math.Round(dip * (double)dpi / 96); }
 
-        internal static GraphicsPath Rounded(Rectangle border, int radius)
+        internal static GraphicsPath Rounded(RectangleF border, float radius)
         {
-            int diameter = Math.Min(radius * 2, Math.Min(border.Width, border.Height));
+            float diameter = Math.Min(radius * 2, Math.Min(border.Width, border.Height));
             var path = new GraphicsPath();
             if (diameter <= 0) { path.AddRectangle(border); return path; }
             path.AddArc(border.Left, border.Top, diameter, diameter, 180, 90);
@@ -198,15 +216,10 @@ namespace HanLin.Tools
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
         protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
 
-        [DllImport("user32.dll")]
-        private static extern bool SystemParametersInfo(uint action, uint param, out int value, uint flags);
-
         private void SetHover(bool active)
         {
             hover = active;
-            int enabled;
-            // SPI_GETCLIENTAREAANIMATION
-            if (SystemInformation.HighContrast || !SystemParametersInfo(0x1042, 0, out enabled, 0) || enabled == 0)
+            if (!Theme.MotionEnabled)
             {
                 if (hoverTimer != null) hoverTimer.Stop();
                 hoverAmount = active ? 1f : 0f;
@@ -336,11 +349,13 @@ namespace HanLin.Tools
         internal readonly Panel Body;
         protected readonly HoverTips Tips;
         private readonly int cornerRadius;
+        private readonly bool popup;
 
         internal HanLinForm(string caption, Size size, bool popup = false)
         {
             Tips = new HoverTips(this);
-            cornerRadius = popup ? 8 : 10;
+            this.popup = popup;
+            cornerRadius = popup ? 8 : Theme.WindowRadius;
             Text = caption;
             Font = Theme.Body;
             BackColor = Theme.Paper;
@@ -352,7 +367,7 @@ namespace HanLin.Tools
             ShowInTaskbar = !popup;
             TopMost = popup;
             ClientSize = size;
-            Padding = new Padding(1);
+            Padding = new Padding(popup ? 1 : Theme.WindowStroke);
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(popup ? 9 : 16) };
             Controls.Add(Body);
@@ -400,8 +415,19 @@ namespace HanLin.Tools
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            if (Width <= 1 || Height <= 1) return;
-            using (var curve = Theme.Rounded(ClientRectangle, Theme.Scale(cornerRadius, DeviceDpi)))
+            UpdateClip();
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            UpdateClip();
+        }
+
+        private void UpdateClip()
+        {
+            if (cornerRadius == 0 || ClientSize.Width < 4 || ClientSize.Height < 4) return;
+            using (var curve = Theme.Rounded(ClientRectangle, cornerRadius * (DeviceDpi / 96f)))
             {
                 var old = Region;
                 Region = new Region(curve);
@@ -412,11 +438,24 @@ namespace HanLin.Tools
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            if (Width <= 1 || Height <= 1) return;
+            float scale = DeviceDpi / 96f;
+            float stroke = (popup ? 1 : Theme.WindowStroke) * scale;
+            if (ClientSize.Width <= 2 * stroke || ClientSize.Height <= 2 * stroke) return;
+            float radius = cornerRadius * scale;
+            var mode = e.Graphics.SmoothingMode;
+            var offset = e.Graphics.PixelOffsetMode;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var curve = Theme.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), Theme.Scale(cornerRadius, DeviceDpi)))
-            using (var border = new Pen(Theme.Edge))
-                e.Graphics.DrawPath(border, curve);
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            using (var outer = Theme.Rounded(ClientRectangle, radius))
+            using (var inner = Theme.Rounded(RectangleF.Inflate(ClientRectangle, -stroke, -stroke), radius - stroke))
+            using (var border = new SolidBrush(popup ? Theme.Edge : Theme.WindowEdge))
+            {
+                outer.AddPath(inner, false);
+                outer.FillMode = FillMode.Alternate;
+                e.Graphics.FillPath(border, outer);
+            }
+            e.Graphics.PixelOffsetMode = offset;
+            e.Graphics.SmoothingMode = mode;
         }
 
         private sealed class TitleStrip : TableLayoutPanel

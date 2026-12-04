@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-  寒淋输入法词库与配置的云同步（手动迁移，一期）。
+  寒淋输入法词库与配置的云同步。
 .DESCRIPTION
   把本机 Rime 用户目录里的用户词库权重（sync/<installation_id>/*.userdb.txt）、词库本体
   （cn_dicts / en_dicts）、词库与皮肤资源（lua / opencc / Skin）以及配置（*.yaml、
@@ -11,8 +11,8 @@
 
   push：先调用 HanLinHost --sync-user-data 导出词频，再上传变更文件并提交一个新版本。
   pull：下载指定版本；词频写入 sync/<installation_id>/ 后由 HanLinHost 合并导入
-        （librime 以词频合并，不覆盖 installation.yaml）；配置、词库与皮肤默认只落到
-        暂存目录，用 -IncludeConfig 才会写入用户目录（先备份）——换机恢复时加该参数。
+        （librime 以词频合并，不覆盖 installation.yaml）。sync 默认同步配置、
+        自定义词条、词库资源和词频；单独运行 pull/restore 时可用 -IncludeConfig 恢复配置。
 
   令牌用 Windows DPAPI（CurrentUser）加密保存在 %LOCALAPPDATA%\HanLin-IME\sync-credential.bin，
   同步状态保存在 <UserData>\.hanlin-sync.json。
@@ -316,8 +316,8 @@ function Assert-RelativeSyncPath([string]$Relative) {
   $allowed = $false
   if ($parts.Count -eq 1) {
     $allowed = ($Relative -match '\.(yaml|yml)$' -or $Relative -in 'custom_phrase.txt','sogou_phrases.txt')
-  } elseif ($parts.Count -eq 2) {
-    $allowed = ($parts[0] -in $script:SyncDirs)
+  } elseif ($parts.Count -ge 2 -and $parts.Count -le 8 -and $parts[0] -in $script:SyncDirs) {
+    $allowed = ($Relative -match '^(?:[A-Za-z0-9_.@+-]+/)+[A-Za-z0-9_.@+-]+$')
   } elseif ($parts.Count -eq 3) {
     $allowed = ($Relative -match '^sync/[a-zA-Z0-9_-]{8,64}/[^/]+\.userdb\.txt$')
   }
@@ -408,6 +408,15 @@ function New-SyncEntry([string]$Rel, [string]$Full) {
   return [pscustomobject]@{ Path = $Rel; FullName = $item.FullName; Sha256 = (Get-Sha256 $item.FullName); Size = $item.Length }
 }
 
+function Get-ResourceFiles([string]$Directory) {
+  Assert-RegularPath $Directory
+  foreach ($item in Get-ChildItem -LiteralPath $Directory) {
+    Assert-RegularPath $item.FullName
+    if ($item.PSIsContainer) { Get-ResourceFiles $item.FullName }
+    else { $item }
+  }
+}
+
 function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmpty) {
   $files = @()
   $root = (Resolve-Path -LiteralPath $UserData).Path
@@ -423,8 +432,9 @@ function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmp
   foreach ($dir in $script:SyncDirs) {
     $path = Join-Path $root $dir
     if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
-    foreach ($item in Get-ChildItem -LiteralPath $path -File) {
-      $entry = New-SyncEntry ("$dir/" + $item.Name) $item.FullName
+    foreach ($item in Get-ResourceFiles $path) {
+      $relative = [IO.Path]::GetRelativePath($root, $item.FullName).Replace([char]92, [char]47)
+      $entry = New-SyncEntry $relative $item.FullName
       if ($entry) { $files += $entry }
     }
   }
@@ -476,6 +486,20 @@ function Invoke-HostSync {
   return $report
 }
 
+function Invoke-ProfileDeploy {
+  $exe = Resolve-HostPath
+  $start = [Diagnostics.ProcessStartInfo]::new($exe)
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  foreach ($arg in @('--deploy-sync-profile', [IO.Path]::GetFullPath($UserData),
+                     '--shared-data', (Resolve-SharedData $exe))) { $start.ArgumentList.Add($arg) }
+  $process = [Diagnostics.Process]::Start($start)
+  try {
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { Fail "重新部署同步配置失败（exit=$($process.ExitCode)）。" }
+  } finally { $process.Dispose() }
+}
+
 function Invoke-Pair {
   $code = if ($PairFromStdin) { [Console]::ReadLine() } else { Read-Host 'Authenticator 六位动态验证码' -MaskInput }
   $code = ([string]$code).Trim()
@@ -514,14 +538,22 @@ function Invoke-Pair {
   Write-Host ("已配对：设备 " + $body.deviceId + "（" + $DeviceName + "）。令牌已用 DPAPI 保存在 " + $script:CredFile)
 }
 
+function Find-BundledSyncFile([string]$SharedRoot, [string]$Relative, [string]$Hash, [long]$Size) {
+  foreach ($root in @($SharedRoot, (Join-Path $SharedRoot 'preset'))) {
+    $candidate = Join-Path $root $Relative
+    Assert-RegularPath $candidate
+    if ([IO.File]::Exists($candidate) -and (Get-Item -LiteralPath $candidate).Length -eq $Size -and
+        (Get-Sha256 $candidate) -ceq $Hash) { return $candidate }
+  }
+}
+
 function Invoke-Push([switch]$UseFreshExport) {
   $state = Get-State
   if (-not $state) { Fail '尚未配对：先运行 pair。' }
   $installId = Get-InstallationId
   $null = Get-SyncFiles $installId -WordsOnly -AllowEmpty
   if (-not $UseFreshExport) {
-    $export = Invoke-WithProfileAccess { Invoke-HostSync -AllowEmpty:$Automatic }
-    if (-not $export -and $Automatic) { return }
+    $null = Invoke-WithProfileAccess { Invoke-HostSync -AllowEmpty:($Automatic -or $IncludeConfig) }
   }
   $files = @(Get-SyncFiles $installId -WordsOnly:(-not $IncludeConfig))
   Write-Step ("准备上传 " + $files.Count + " 个文件")
@@ -533,26 +565,53 @@ function Invoke-Push([switch]$UseFreshExport) {
 
   $files = @($files | Sort-Object -Property Path -CaseSensitive)
   $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $sharedRoot = Resolve-SharedData (Resolve-HostPath)
+  $bundled = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   $manifest = foreach ($file in $files) {
     if (-not $seen.Add($file.Path)) { Fail "词库清单含重复路径：$($file.Path)" }
-    [ordered]@{ path = $file.Path; sha256 = $file.Sha256; size = $file.Size }
+    $entry = [ordered]@{ path = $file.Path; sha256 = $file.Sha256; size = $file.Size }
+    if ($file.Size -ge 100000 -and $file.Path -notlike 'sync/*' -and
+        (Find-BundledSyncFile $sharedRoot $file.Path $file.Sha256 $file.Size)) {
+      $entry.bundled = $true
+      [void]$bundled.Add($file.Path)
+    }
+    $entry
   }
   $manifest = @($manifest)
   $head = Get-RemoteHead
   $parent = $null
+  $knownBlobs = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   if ($head) {
     $previous = Get-RemoteCommit ([string]$head.id)
     $indexed = @{}
-    foreach ($entry in $previous.files) { $indexed[[string]$entry.path] = $entry }
+    foreach ($entry in $previous.files) {
+      $indexed[[string]$entry.path] = $entry
+      if (-not ($entry.PSObject.Properties['bundled'] -and $entry.bundled)) {
+        [void]$knownBlobs.Add([string]$entry.sha256)
+      }
+    }
+    # A words-only CLI push must preserve configuration already stored in the cloud.
+    if (-not $IncludeConfig) {
+      foreach ($entry in $previous.files) {
+        if ($entry.path -notlike 'sync/*') {
+          $retained = [ordered]@{ path = $entry.path; sha256 = $entry.sha256; size = $entry.size }
+          if ($entry.PSObject.Properties['bundled'] -and $entry.bundled) { $retained.bundled = $true }
+          $manifest += $retained
+        }
+      }
+      $manifest = @($manifest | Sort-Object -Property { $_.path } -CaseSensitive)
+    }
     $same = $manifest.Count -eq $indexed.Count
     foreach ($entry in $manifest) {
       $oldEntry = $indexed[$entry.path]
       if (-not $oldEntry -or $entry.path -cne $oldEntry.path -or
-          $entry.sha256 -cne $oldEntry.sha256 -or $entry.size -ne $oldEntry.size) { $same = $false; break }
+          $entry.sha256 -cne $oldEntry.sha256 -or $entry.size -ne $oldEntry.size -or
+          $entry.Contains('bundled') -ne [bool]($oldEntry.PSObject.Properties['bundled'] -and $oldEntry.bundled)) { $same = $false; break }
     }
     if ($same) {
       $state.base = [string]$head.id
       $state | Add-Member -NotePropertyName pendingMerge -NotePropertyValue $false -Force
+      $state.lastSync = (Get-Date).ToString('o')
       Save-State $state
       Write-Host '内容未发生变化，无需传输或创建新版本。'
       return
@@ -565,7 +624,8 @@ function Invoke-Push([switch]$UseFreshExport) {
 
   $sent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   foreach ($file in $files) {
-    if (-not $sent.Add($file.Sha256)) { continue }
+    if ($bundled.Contains($file.Path) -or $knownBlobs.Contains($file.Sha256) -or
+        -not $sent.Add($file.Sha256)) { continue }
     if ((Get-Item -LiteralPath $file.FullName).Length -ne $file.Size -or
         (Get-Sha256 $file.FullName) -cne $file.Sha256) { Fail "同步文件在准备上传时发生变化：$($file.Path)" }
     $uri = "/v1/apps/$($script:App)/blobs/" + $file.Sha256
@@ -623,7 +683,8 @@ function Backup-LocalSyncState([string]$Tag, [switch]$Full) {
   return $dir
 }
 
-function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExport) {
+function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExport,
+                     [switch]$ReconcileConfig) {
   $state = Get-State
   if (-not $state) { Fail '尚未配对：先运行 pair。' }
   $installId = Get-InstallationId
@@ -635,7 +696,13 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
     $TargetCommit = [string]$head.id
   }
   $commit = Get-RemoteCommit $TargetCommit
+  $baseFiles = @{}
+  if ($ReconcileConfig -and $state.base -and [string]$state.base -cne $TargetCommit) {
+    $baseline = Get-RemoteCommit ([string]$state.base)
+    foreach ($entry in $baseline.files) { $baseFiles[[string]$entry.path] = [string]$entry.sha256 }
+  }
   $profile = [IO.Path]::GetFullPath($UserData)
+  $sharedRoot = Resolve-SharedData (Resolve-HostPath)
   $stageRoot = Join-Path $profile '.hanlin-sync-staging'
   Assert-RegularPath $stageRoot
   $stage = Join-Path $stageRoot ([guid]::NewGuid().ToString('N'))
@@ -643,10 +710,12 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
   $changes = [Collections.Generic.List[string]]::new()
   $backup = $null
   $mergeAttempted = $false
+  $deployed = $false
 
   try {
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $downloads = @{}
+    $before = @{}
     $changed = [Collections.Generic.List[object]]::new()
     $pending = ($state.PSObject.Properties['pendingMerge'] -and $state.pendingMerge)
     $applyEntries = @($commit.files | Where-Object { $ApplyConfig -or $_.path -like 'sync/*/*.userdb.txt' })
@@ -661,15 +730,26 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
       $path = $rel -replace '/', '\'
       $destination = Join-Path $profile $path
       Assert-RegularPath $destination
-      if ([IO.File]::Exists($destination) -and (Get-Item -LiteralPath $destination).Length -eq [int64]$entry.size -and
-          (Get-Sha256 $destination) -ceq [string]$entry.sha256) {
+      $localHash = if ([IO.File]::Exists($destination)) { Get-Sha256 $destination }
+      $before[$rel] = $localHash
+      if ($localHash -ceq [string]$entry.sha256 -and
+          (Get-Item -LiteralPath $destination).Length -eq [int64]$entry.size) {
         Assert-UserDbSnapshot $rel $destination
         continue
+      }
+      if ($ReconcileConfig -and $rel -notlike 'sync/*' -and $baseFiles.ContainsKey($rel)) {
+        $ancestor = $baseFiles[$rel]
+        if ([string]$entry.sha256 -ceq $ancestor) { continue }
+        if ($localHash -cne $ancestor) { Fail "本机和云端都修改了 $rel；已保留两端内容，请先处理配置冲突。" }
       }
       $download = Join-Path $stage $path
       [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($download)) | Out-Null
       if ($downloads.ContainsKey($entry.sha256)) {
         [IO.File]::Copy($downloads[$entry.sha256], $download, $false)
+      } elseif ($entry.PSObject.Properties['bundled'] -and $entry.bundled) {
+        $bundledSource = Find-BundledSyncFile $sharedRoot $rel $entry.sha256 $entry.size
+        if (-not $bundledSource) { Fail "安装包中的 $rel 与云端基准不同，请使用与该快照匹配的寒淋安装包。" }
+        [IO.File]::Copy($bundledSource, $download, $false)
       } else {
         $resp = Invoke-Api -Method GET -Path ("/v1/apps/$($script:App)/blobs/" + $entry.sha256) -OutFile $download
         if ([int]$resp.StatusCode -ne 200) { Fail ("下载失败：" + (Get-ErrorCode $resp)) }
@@ -688,24 +768,34 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
           Write-Host "已备份本机词库：$backup"
         }
         $wordFiles = 0
+        $configFiles = 0
         foreach ($entry in $changed) {
           $rel = [string]$entry.path
           $path = $rel -replace '/', '\'
-          Copy-AtomicFile (Join-Path $stage $path) (Join-Path $profile $path)
+          $destination = Join-Path $profile $path
+          Assert-RegularPath $destination
+          $currentHash = if ([IO.File]::Exists($destination)) { Get-Sha256 $destination }
+          if ($currentHash -cne $before[$rel]) { Fail "本机文件在下载期间已修改，请重新同步：$rel" }
+          Copy-AtomicFile (Join-Path $stage $path) $destination
           $changes.Add($path)
-          if ($rel -like 'sync/*') { $wordFiles++ }
+          if ($rel -like 'sync/*') { $wordFiles++ } else { $configFiles++ }
         }
         if ($wordFiles -or $pending) {
           $null = Get-SyncFiles $installId -WordsOnly -AllowEmpty
           $mergeAttempted = $true
           $merged = Invoke-HostSync -AllowEmpty
-          if (-not $merged) {
-            $state | Add-Member -NotePropertyName pendingMerge -NotePropertyValue $true -Force
-            Save-State $state
-            Write-Host '词频已下载，等待合并。请先用本机输入法选词，再重新同步。'
-            return
-          }
-          if ($FreshExport) { $FreshExport.Value = $true }
+          if ($merged -and $FreshExport) { $FreshExport.Value = $true }
+        }
+        if ($configFiles) {
+          Write-Step '重新部署同步的配置和词库'
+          Invoke-ProfileDeploy
+          $deployed = $true
+        }
+        if (($wordFiles -or $pending) -and -not $merged) {
+          $state | Add-Member -NotePropertyName pendingMerge -NotePropertyValue $true -Force
+          Save-State $state
+          Write-Host '词频已下载，等待合并。请先用本机输入法选词，再重新同步。'
+          return
         }
         $state.base = [string]$commit.id
         $state | Add-Member -NotePropertyName pendingMerge -NotePropertyValue $false -Force
@@ -734,6 +824,7 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
               Copy-Item -LiteralPath $entry.FullName -Destination $destination -Recurse -Force
             }
           }
+          if ($deployed) { Invoke-ProfileDeploy }
         }
         throw $failure
       }
@@ -789,7 +880,7 @@ function Show-History {
 
 try {
   if ($Automatic) {
-    if ($Action -ne 'sync' -or $IncludeConfig) { Fail '后台只支持同步词频。' }
+    if ($Action -ne 'sync') { Fail '后台只支持自动同步。' }
     $auto = Get-State
     if (-not $auto -or (Test-Path -LiteralPath (Join-Path $UserData '.hanlin-auto-sync-off'))) { return }
     $script:Server = [string]$auto.server
@@ -845,10 +936,12 @@ try {
     'sync' {
       $known = Get-State
       if (-not $known) { Fail '请先配对。' }
+      $IncludeConfig = $true
       $freshExport = $false
       $latest = Get-RemoteHead
-      if ($latest -and [string]$latest.id -cne [string]$known.base) {
-        Invoke-Pull -FreshExport ([ref]$freshExport)
+      $retryMerge = $known.PSObject.Properties['pendingMerge'] -and $known.pendingMerge
+      if ($latest -and ([string]$latest.id -cne [string]$known.base -or $retryMerge)) {
+        Invoke-Pull -ApplyConfig -ReconcileConfig -FreshExport ([ref]$freshExport)
         $known = Get-State
         if ($known.PSObject.Properties['pendingMerge'] -and $known.pendingMerge) { break }
       }

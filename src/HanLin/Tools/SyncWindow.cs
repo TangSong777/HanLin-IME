@@ -37,7 +37,7 @@ namespace HanLin.Tools
             pairing.Controls.Add(Theme.Label("Authenticator 六位动态验证码", Theme.Small, Theme.Muted), 0, 2);
             pairing.Controls.Add(code, 0, 3);
             layout.Controls.Add(pairing, 0, 1);
-            var hint = Theme.Label("自动同步每天一次，可在设置关闭。合并词频前会备份本机词库。",
+            var hint = Theme.Label("每天自动同步配置、短语和词频，可在设置关闭。应用云端改动前会备份。",
                 Theme.Small, Theme.Muted);
             layout.Controls.Add(hint, 0, 2);
             var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
@@ -101,7 +101,7 @@ namespace HanLin.Tools
         {
             busy = true;
             primary.Enabled = pairing.Enabled = false;
-            status.Text = operation == "pair" ? "正在配对，关闭窗口后会继续。" : "正在同步词频，关闭窗口后会继续。";
+            status.Text = operation == "pair" ? "正在配对，关闭窗口后会继续。" : "正在同步配置和词库，关闭窗口后会继续。";
             try
             {
                 var result = await job;
@@ -120,7 +120,7 @@ namespace HanLin.Tools
                 }
                 var lines = result.Item2.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
                 var info = Array.Find(lines, line => line.Contains("等待合并") || line.Contains("词频待合并"));
-                status.Text = info ?? "词频同步完成。";
+                status.Text = info ?? "配置和词库同步完成。";
             }
             catch (Exception ex)
             {

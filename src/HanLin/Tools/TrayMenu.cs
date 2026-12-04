@@ -16,6 +16,8 @@ namespace HanLin.Tools
     {
         private const float OuterRadius = 8;
         private const float ItemRadius = 5;
+        private const int SubmenuArrowWidth = 10;
+        private const int SubmenuArrowPadding = 8;
         private const int DpiChanged = 0x02E0;
         private readonly Drawing.Font menuFont = new Drawing.Font("Microsoft YaHei UI", 9f);
         private readonly Drawing.Bitmap imageSlot = new Drawing.Bitmap(16, 16);
@@ -36,6 +38,7 @@ namespace HanLin.Tools
             Padding = new Forms.Padding(3, 4, 3, 4);
             Cursor = Forms.Cursors.Arrow;
             ShowItemToolTips = false;
+            DropShadowEnabled = false;
             fade.Tick += (sender, args) =>
             {
                 double t = Math.Min(1, opening.Elapsed.TotalMilliseconds / 110);
@@ -46,7 +49,7 @@ namespace HanLin.Tools
 
         public Forms.ToolStripMenuItem AddAction(string text, string icon, System.Action action, string shortcut = null)
         {
-            var item = new Forms.ToolStripMenuItem(text, imageSlot)
+            var item = new TrayItem(text, imageSlot)
             {
                 Tag = icon,
                 ShowShortcutKeys = shortcut != null,
@@ -57,12 +60,58 @@ namespace HanLin.Tools
             return item;
         }
 
+        public void AddStatus(string text, string icon)
+        {
+            Items.Add(new TrayItem(text, imageSlot) { Tag = icon, Enabled = false });
+        }
+
+        public override Drawing.Size GetPreferredSize(Drawing.Size proposedSize)
+        {
+            var size = base.GetPreferredSize(proposedSize);
+            size.Width = Math.Max(1, size.Width - UnusedArrowSpace());
+            return size;
+        }
+
+        private int UnusedArrowSpace()
+        {
+            if (RightToLeft == Forms.RightToLeft.Yes || Items.Count == 0)
+                return 0;
+
+            foreach (Forms.ToolStripItem item in Items)
+            {
+                if (item is Forms.ToolStripSeparator)
+                    continue;
+                var entry = item as TrayItem;
+                if (entry == null || entry.HasDropDownItems)
+                    return 0;
+            }
+
+            // WinForms reserves an arrow column even when every entry is a leaf.
+            // Keep its text and shortcut metrics and remove only that unused column.
+            return LogicalToDeviceUnits(SubmenuArrowWidth) + LogicalToDeviceUnits(SubmenuArrowPadding);
+        }
+
+        private sealed class TrayItem : Forms.ToolStripMenuItem
+        {
+            public TrayItem(string text, Drawing.Image image) : base(text, image) { }
+
+            public override bool CanSelect { get { return Enabled && base.CanSelect; } }
+
+            public override Drawing.Size GetPreferredSize(Drawing.Size constrainingSize)
+            {
+                var size = base.GetPreferredSize(constrainingSize);
+                var menu = Owner as TrayMenu;
+                if (menu != null)
+                    size.Width = Math.Max(1, size.Width - menu.UnusedArrowSpace());
+                return size;
+            }
+        }
+
         protected override void OnOpening(CancelEventArgs e)
         {
             base.OnOpening(e);
             if (e.Cancel) return;
-            animateOpening = !Forms.SystemInformation.HighContrast && Forms.SystemInformation.IsMenuAnimationEnabled &&
-                SystemParameters.ClientAreaAnimation && SystemParameters.UIEffects;
+            animateOpening = Theme.MotionEnabled && Forms.SystemInformation.IsMenuAnimationEnabled;
             dismissPosted = false;
             // The tray launches a separate process; its popup may never own the
             // foreground, so a click in another process need not move our focus.
@@ -73,7 +122,8 @@ namespace HanLin.Tools
         {
             UpdateOutline();
             base.OnOpened(e);
-            if (mouseHook == IntPtr.Zero) SetForegroundWindow(Handle);
+            // Outside-click tracking and keyboard focus serve different inputs.
+            SetForegroundWindow(Handle);
             if (animateOpening)
             {
                 Opacity = 0.85;

@@ -119,12 +119,13 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   HRESULT STDMETHODCALLTYPE GetACPFromPoint(TsViewCookie,const POINT*,DWORD,LONG* pos) override { *pos = selected_.acpEnd; return S_OK; }
   HRESULT STDMETHODCALLTYPE GetTextExt(TsViewCookie,LONG,LONG,RECT* rect,BOOL* clipped) override { *rect = {220,140,222,158}; *clipped = FALSE; return S_OK; }
   HRESULT STDMETHODCALLTYPE GetScreenExt(TsViewCookie,RECT* rect) override { *rect = {0,0,1920,1080}; return S_OK; }
-  HRESULT STDMETHODCALLTYPE GetWnd(TsViewCookie,HWND* window) override { *window = nullptr; return S_OK; }
+  HRESULT STDMETHODCALLTYPE GetWnd(TsViewCookie,HWND* window) override { *window = view_window; return S_OK; }
   HRESULT STDMETHODCALLTYPE OnStartComposition(ITfCompositionView*, BOOL* allow) override { *allow = TRUE; ++starts; return S_OK; }
   HRESULT STDMETHODCALLTYPE OnUpdateComposition(ITfCompositionView*, ITfRange*) override { return S_OK; }
   HRESULT STDMETHODCALLTYPE OnEndComposition(ITfCompositionView*) override { ++ends; return S_OK; }
 
   std::wstring text;
+  HWND view_window = nullptr;
   int starts = 0;
   int ends = 0;
   bool reject_write_lock = false;
@@ -146,9 +147,11 @@ namespace {
 // TSF's system key sink registration requires an installed input profile.
 class ThreadManager final : public ITfThreadMgr, public ITfKeystrokeMgr {
  public:
-  explicit ThreadManager(ITfThreadMgr* native) : native_(native) {}
+  explicit ThreadManager(ITfThreadMgr* native, bool draw_popup = false)
+      : native_(native), draw_popup_(draw_popup) {}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
     if (!out) return E_POINTER;
+    if (draw_popup_ && id == IID_ITfUIElementMgr) { *out = nullptr; return E_NOINTERFACE; }
     if (id == IID_IUnknown || id == IID_ITfThreadMgr) *out = static_cast<ITfThreadMgr*>(this);
     else if (id == IID_ITfKeystrokeMgr) *out = static_cast<ITfKeystrokeMgr*>(this);
     else return native_->QueryInterface(id, out);
@@ -190,6 +193,7 @@ class ThreadManager final : public ITfThreadMgr, public ITfKeystrokeMgr {
  private:
   ULONG refs_ = 1;
   ComPtr<ITfThreadMgr> native_;
+  bool draw_popup_;
 };
 
 bool Check(bool passed, const char* test) {
@@ -270,7 +274,7 @@ bool TestTransport() {
       Check(placement, "placement can clear and recover on the same session");
 }
 
-bool TestTextService(HMODULE library, bool tray, bool menu_request) {
+bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placement_probe, bool activate_window) {
   using namespace hanlin;
   using GetFactory = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
   const auto factory_entry = reinterpret_cast<GetFactory>(GetProcAddress(library, "DllGetClassObject"));
@@ -296,9 +300,9 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
       !CheckResult(manager->SetFocus(document.Get()), "focus test document")) return false;
 
   ComPtr<ITfThreadMgr> test_manager;
-  test_manager.Attach(new ThreadManager(manager.Get()));
+  test_manager.Attach(new ThreadManager(manager.Get(), placement_probe));
   if (!CheckResult(service->ActivateEx(test_manager.Get(), client,
-      tray && !menu_request ? 0 : TF_TMF_UIELEMENTENABLEDONLY), "activate test TIP")) return false;
+      ((tray && !menu_request) || placement_probe) ? 0 : TF_TMF_UIELEMENTENABLEDONLY), "activate test TIP")) return false;
 
   if (tray) {
     ComPtr<ITfLangBarItemMgr> bar;
@@ -325,6 +329,7 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
   }
 
   struct KeyResult { bool succeeded; bool tested; bool eaten; };
+  ITfContext* key_context = context.Get();
   auto send_key = [&](UINT vk, std::initializer_list<UINT> held, bool release = false,
                       LPARAM flags = 0, bool preview_only = false) {
     BYTE original[256]{};
@@ -336,11 +341,11 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
     const auto param = (scan << 16) | 1 | flags | (release ? (3ULL << 30) : 0);
     BOOL tested = FALSE;
     BOOL eaten = FALSE;
-    const auto test = release ? keys->OnTestKeyUp(context.Get(), vk, static_cast<LPARAM>(param), &tested) :
-        keys->OnTestKeyDown(context.Get(), vk, static_cast<LPARAM>(param), &tested);
+    const auto test = release ? keys->OnTestKeyUp(key_context, vk, static_cast<LPARAM>(param), &tested) :
+        keys->OnTestKeyDown(key_context, vk, static_cast<LPARAM>(param), &tested);
     const auto result = preview_only ? S_OK :
-        release ? keys->OnKeyUp(context.Get(), vk, static_cast<LPARAM>(param), &eaten) :
-            keys->OnKeyDown(context.Get(), vk, static_cast<LPARAM>(param), &eaten);
+        release ? keys->OnKeyUp(key_context, vk, static_cast<LPARAM>(param), &eaten) :
+            keys->OnKeyDown(key_context, vk, static_cast<LPARAM>(param), &eaten);
     SetKeyboardState(original);
     MSG message{};
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
@@ -372,6 +377,132 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
     const auto result = send_key(VK_LSHIFT, {VK_SHIFT, VK_LSHIFT}, false, 0, true);
     return result.succeeded && !result.tested;
   };
+  auto function_keys = [&] {
+    bool passed = true;
+    for (UINT vk = VK_F1; vk <= VK_F12; ++vk)
+      passed &= host_key(vk) & host_key(vk, {}, true) &
+          host_key(vk, {VK_SHIFT, VK_LSHIFT}) & host_key(vk, {}, true) &
+          host_key(vk, {VK_CONTROL}) & host_key(vk, {}, true) &
+          host_key(vk, {VK_MENU}) & host_key(vk, {}, true);
+    return passed;
+  };
+
+  if (placement_probe) {
+    const HWND previous_foreground = GetForegroundWindow();
+    const auto window = CreateWindowExW(0, L"STATIC", L"HanLin focus regression",
+        WS_OVERLAPPEDWINDOW, 105, 90, 600, 340, nullptr, nullptr,
+        GetModuleHandleW(nullptr), nullptr);
+    if (activate_window) {
+      ShowWindow(window, SW_SHOW);
+      SetForegroundWindow(window);
+      SetFocus(window);
+    }
+    store->view_window = window;
+    ComPtr<ITfDocumentMgr> previous;
+    manager->AssociateFocus(window, document.Get(), &previous);
+    MSG message{};
+    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+    manager->SetFocus(document.Get());
+    struct Popup { int role; HWND window; RECT rect; };
+    auto popup = [](int role) {
+      Popup found{role, nullptr, {}};
+      const auto deadline = GetTickCount64() + 1500;
+      do {
+        EnumWindows([](HWND window, LPARAM param) -> BOOL {
+          auto& found = *reinterpret_cast<Popup*>(param);
+          if (!IsWindowVisible(window) ||
+              GetPropW(window, L"WeaselColorPPanelRole") !=
+                  reinterpret_cast<HANDLE>(static_cast<INT_PTR>(found.role))) return TRUE;
+          found.window = window;
+          GetWindowRect(window, &found.rect);
+          return FALSE;
+        }, reinterpret_cast<LPARAM>(&found));
+        if (found.window) break;
+        Sleep(20);
+      } while (GetTickCount64() < deadline);
+      return found;
+    };
+    bool passed = Check(window != nullptr, "isolated test window");
+    if (activate_window) passed &= Check(GetForegroundWindow() == window, "isolated foreground window");
+    const auto writable = key('N') && function_keys();
+    const auto caret = popup(1).rect;
+    const bool canceled = key(VK_ESCAPE);
+    if (!writable || !canceled || abs(caret.left - 220) >= 40 || abs(caret.top - 158) >= 45)
+      std::printf("caret popup: (%ld,%ld)-(%ld,%ld) composing=%d canceled=%d\n",
+          caret.left, caret.top, caret.right, caret.bottom, writable, canceled);
+    passed &= Check(writable && abs(caret.left - 220) < 40 && abs(caret.top - 158) < 45 &&
+        canceled, "writable context anchors the popup to the text caret; F1-F12 pass");
+    MONITORINFO monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONEAREST), &monitor);
+    const auto work = monitor.rcWork;
+    Client client_transport;
+    uint64_t detached_session = 0;
+    if (activate_window) {
+      key_context = nullptr;
+      bool detached = keys_for("NIHAO") && function_keys();
+      const auto fallback = popup(1).rect;
+      detached &= !IsRectEmpty(&fallback) &&
+          abs((fallback.left + fallback.right) - (work.left + work.right)) < 10 &&
+          fallback.top > work.top + (work.bottom - work.top) * 3 / 4 &&
+          fallback.bottom <= work.bottom;
+      detached &= key('1') && store->text.empty();
+      passed &= Check(detached, "no editor shows candidates centered in the lower work area; selection edits no document");
+      const bool toggles = shift_press() && send_key(VK_LSHIFT, {}, true).tested &&
+          host_key('N') && function_keys() && shift_press() &&
+          send_key(VK_LSHIFT, {}, true).tested && key('N');
+      passed &= Check(toggles, "standalone Shift and F1-F12 are preserved without a text context");
+    } else {
+      // Drive real layered windows without taking focus from another application.
+      State reply;
+      client_transport.Call({kProtocolVersion, Command::Open}, reply);
+      detached_session = reply.session;
+      const auto call = [&](Command command, std::array<int32_t, 6> args) {
+        return client_transport.Call({kProtocolVersion, command, detached_session, args}, reply) &&
+               reply.session == detached_session;
+      };
+      const LONG x = (work.left + work.right) / 2;
+      const LONG y = work.top + (work.bottom - work.top) * 4 / 5;
+      passed &= Check(detached_session && call(Command::SetAscii, {1, 1}) &&
+          call(Command::SetAscii, {0, 1}) && call(Command::Key, {'n'}) && reply.composing &&
+          call(Command::Place, {x, y - 1, x + 1, y, kVisiblePlacement | kCenterPlacement | kDetachedPlacement}),
+          "detached candidate and mode feedback received by the backend");
+    }
+    const auto tip = popup(2);
+    const auto menu = popup(1);
+    RECT intersection{};
+    passed &= Check(tip.window && menu.window && tip.window != menu.window &&
+        abs((tip.rect.left + tip.rect.right) - (work.left + work.right)) < 10 &&
+        tip.rect.bottom < menu.rect.top && !IntersectRect(&intersection, &tip.rect, &menu.rect),
+        "mode icon has its own lower-center window above the floating candidate menu");
+    passed &= Check((GetWindowLongPtrW(tip.window, GWL_EXSTYLE) & WS_EX_TRANSPARENT) &&
+        !(GetWindowLongPtrW(menu.window, GWL_EXSTYLE) & WS_EX_TRANSPARENT),
+        "mode tip is click-through; candidates remain interactive");
+    Sleep(1200);
+    passed &= Check(!IsWindowVisible(tip.window) && IsWindowVisible(menu.window),
+        "mode icon times out without hiding the candidate list");
+    if (activate_window) key(VK_ESCAPE);
+    else {
+      State reply;
+      client_transport.Call({kProtocolVersion, Command::Close, detached_session}, reply);
+    }
+    key_context = context.Get();
+    store->reject_write_lock = true;
+    const bool changed_under_lock = shift_press() && send_key(VK_LSHIFT, {}, true).tested && host_key('N');
+    const auto editor_tip = popup(2);
+    store->reject_write_lock = false;
+    passed &= Check(changed_under_lock && editor_tip.window &&
+        editor_tip.rect.right <= 220 && 220 - editor_tip.rect.right < 18 &&
+        editor_tip.rect.top >= 158 && editor_tip.rect.top - 158 < 18,
+        "idle Shift switches under a denied write lock and shows its icon below the caret on the left");
+    shift_press();
+    send_key(VK_LSHIFT, {}, true);
+    service->Deactivate();
+    DestroyWindow(window);
+    if (activate_window && previous_foreground) SetForegroundWindow(previous_foreground);
+    document->Pop(TF_POPF_ALL);
+    manager->Deactivate();
+    return passed;
+  }
 
   bool passed = true;
   const bool clipboard = host_key('C', {VK_LCONTROL}) & host_key('V', {VK_RCONTROL}) &
@@ -381,7 +512,7 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
       host_key('E', {VK_LWIN}) & host_key(VK_F2) & host_key(VK_F10, {VK_SHIFT}) &
       host_key(VK_HOME, {VK_SHIFT}) & host_key(VK_BACK, {VK_CONTROL}) &
       host_key('3', {VK_CONTROL, VK_SHIFT});
-  passed &= Check(clipboard && navigation && store->text.empty(),
+  passed &= Check(clipboard && navigation && function_keys() && store->text.empty(),
                   "host shortcuts pass both TSF preview and delivery");
 
   const bool shift_chord = shift_press() && host_key(VK_CONTROL, {VK_SHIFT}) &&
@@ -403,7 +534,7 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
       host_key('C', {VK_CONTROL}) && host_key(VK_LEFT) && store->text.empty();
   store->reject_write_lock = false;
   const bool shift_to_chinese = shift_press() && send_key(VK_LSHIFT, {}, true).tested;
-  passed &= Check(ascii_passthrough && shift_to_chinese && key('N') && key(VK_ESCAPE),
+  passed &= Check(ascii_passthrough && shift_to_chinese && key('N') && function_keys() && key(VK_ESCAPE),
                   "standalone Shift taps still toggle both input modes");
 
   const bool composed = keys_for("NIHAO");
@@ -427,10 +558,10 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
 
   const bool composing_back = keys_for("NIHAO");
   const auto backspace = send_key(VK_BACK, {VK_CONTROL});
-  send_key(VK_ESCAPE, {});  // Cleanup if Rime kept any syllables.
+  const bool empty_backspace = host_key(VK_BACK, {VK_CONTROL});
   passed &= Check(composing_back && backspace.succeeded && backspace.tested && backspace.eaten &&
-                      store->text == L"你好你好",
-                  "Ctrl+Backspace still edits the active IME composition");
+                      empty_backspace && store->text == L"你好你好",
+                  "Ctrl+Backspace clears the entire composition without editing committed text");
 
   const bool unfinished = keys_for("NIHAO");
   store->reject_next_commit = true;
@@ -461,16 +592,17 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request) {
 int wmain(int argc, wchar_t** argv) {
   const std::wstring_view option = argc == 3 ? argv[2] : L"";
   const bool menu_request = option == L"--tray-init";
+  const bool placement = option == L"--placement" || option == L"--overlay";
   const bool tray = option == L"--tray" || menu_request;
-  if (argc != 2 && !tray) {
-    std::fputs("Usage: HanLinFrontendRegression.exe <HanLinTip.dll> [--tray | --tray-init]\n"
+  if (argc != 2 && !tray && !placement) {
+    std::fputs("Usage: HanLinFrontendRegression.exe <HanLinTip.dll> [--tray | --tray-init | --placement | --overlay]\n"
                "Start HanLinHost with an isolated --user-data before running this probe.\n", stderr);
     return 2;
   }
   if (!CheckResult(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "COM apartment")) return 2;
   const auto library = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-  const bool transport = tray || TestTransport();
-  const bool text = library && TestTextService(library, tray, menu_request);
+  const bool transport = tray || placement || TestTransport();
+  const bool text = library && TestTextService(library, tray, menu_request, placement, option == L"--placement");
   if (library) FreeLibrary(library);
   CoUninitialize();
   return transport && text ? 0 : 1;

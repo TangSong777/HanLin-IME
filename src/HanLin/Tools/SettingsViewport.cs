@@ -1,0 +1,237 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace HanLin.Tools
+{
+    internal sealed class SettingsViewport : Panel
+    {
+        private readonly Panel clip = new Panel();
+        private readonly Control content;
+        private readonly ScrollRail rail;
+        private readonly bool fitContentHeight;
+        private int offset;
+        private int wheelRemainder;
+        private bool watchingFocus;
+
+        internal SettingsViewport(Control content, bool fitContentHeight = false, string railName = "设置页滚动条")
+        {
+            this.content = content;
+            this.fitContentHeight = fitContentHeight;
+            Dock = DockStyle.Fill;
+            clip.TabIndex = 0;
+            content.Dock = DockStyle.None;
+            clip.Controls.Add(content);
+            rail = new ScrollRail(this) { AccessibleName = railName, TabIndex = 1, Visible = false };
+            Controls.Add(clip);
+            Controls.Add(rail);
+        }
+
+        private int MaximumOffset { get { return Math.Max(0, content.Height - ClientSize.Height); } }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (rail == null) return;
+            if (fitContentHeight)
+                content.Height = content.GetPreferredSize(new Size(Math.Max(1, ClientSize.Width), 0)).Height;
+            int width = MaximumOffset == 0 ? 0 : Theme.Scale(10, DeviceDpi);
+            var bounds = new Rectangle(0, 0, Math.Max(0, ClientSize.Width - width), ClientSize.Height);
+            bool resized = clip.Size != bounds.Size;
+            clip.Bounds = bounds;
+            content.Width = clip.ClientSize.Width;
+            if (fitContentHeight && width > 0)
+                content.Height = content.GetPreferredSize(new Size(Math.Max(1, content.Width), 0)).Height;
+            rail.Bounds = new Rectangle(clip.Right, 0, width, ClientSize.Height);
+            rail.Visible = width != 0;
+            ScrollTo(offset);
+            if (resized && content.ContainsFocus)
+            {
+                var form = FindForm();
+                var focused = form != null ? form.ActiveControl : null;
+                if (focused != null && content.Contains(focused))
+                    EnsureVisible(focused, EventArgs.Empty);
+            }
+            rail.Invalidate();
+        }
+
+        protected override void OnCreateControl()
+        {
+            base.OnCreateControl();
+            if (watchingFocus) return;
+            watchingFocus = true;
+            WatchFocus(content);
+        }
+
+        private void WatchFocus(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                if (child.TabStop) child.Enter += EnsureVisible;
+                WatchFocus(child);
+            }
+        }
+
+        private void EnsureVisible(object sender, EventArgs e)
+        {
+            var control = (Control)sender;
+            var visual = clip.PointToClient(control.PointToScreen(Point.Empty));
+            if (visual.Y < 0) ScrollTo(offset + visual.Y);
+            else if (visual.Y + control.Height > clip.Height)
+                ScrollTo(offset + visual.Y + control.Height - clip.Height);
+        }
+
+        private void ScrollTo(int position)
+        {
+            int previous = offset;
+            offset = Math.Max(0, Math.Min(MaximumOffset, position));
+            if (content.Top != -offset) content.Top = -offset;
+            if (previous != offset) rail.RefreshValue();
+        }
+
+        private void ScrollWheel(MouseEventArgs e)
+        {
+            if (MaximumOffset == 0) return;
+            var handled = e as HandledMouseEventArgs;
+            if (handled != null) handled.Handled = true;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            int distance = lines < 0 ? ClientSize.Height : lines * Theme.Scale(14, DeviceDpi);
+            wheelRemainder += e.Delta;
+            int steps = wheelRemainder / SystemInformation.MouseWheelScrollDelta;
+            wheelRemainder %= SystemInformation.MouseWheelScrollDelta;
+            if (steps != 0) ScrollTo(offset - steps * distance);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            ScrollWheel(e);
+            base.OnMouseWheel(e);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys key)
+        {
+            if (MaximumOffset > 0 && (key == Keys.PageUp || key == Keys.PageDown))
+            {
+                ScrollTo(offset + (key == Keys.PageDown ? ClientSize.Height : -ClientSize.Height));
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, key);
+        }
+
+        private sealed class ScrollRail : Control
+        {
+            private readonly SettingsViewport owner;
+            private int grab = -1;
+            private bool hover;
+
+            internal ScrollRail(SettingsViewport owner)
+            {
+                this.owner = owner;
+                AccessibleRole = AccessibleRole.ScrollBar;
+                Cursor = Cursors.Hand;
+                TabStop = true;
+                SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer |
+                         ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+            }
+
+            private Rectangle Thumb()
+            {
+                int inset = Theme.Scale(2, DeviceDpi);
+                int size = Math.Min(Height, Math.Max(Theme.Scale(24, DeviceDpi),
+                    (int)Math.Round(Height * (double)Height / Math.Max(1, owner.content.Height))));
+                int top = owner.MaximumOffset == 0 ? 0 :
+                    (int)Math.Round((Height - size) * (double)owner.offset / owner.MaximumOffset);
+                return new Rectangle(inset, top, Math.Max(0, Width - 2 * inset), size);
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                var bounds = Thumb();
+                if (bounds.Width <= 0 || bounds.Height <= 0) return;
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var shape = Theme.Rounded(bounds, Theme.Scale(3, DeviceDpi)))
+                using (var fill = new SolidBrush(Focused || hover || Capture ? Theme.Muted : Theme.Edge))
+                    e.Graphics.FillPath(fill, shape);
+            }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                Focus();
+                var thumb = Thumb();
+                if (e.Y < thumb.Top || e.Y >= thumb.Bottom)
+                {
+                    owner.ScrollTo(owner.offset + (e.Y < thumb.Top ? -Height : Height));
+                    return;
+                }
+                grab = e.Y - thumb.Top;
+                Capture = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (grab < 0 || !Capture) return;
+                int travel = Height - Thumb().Height;
+                if (travel > 0)
+                    owner.ScrollTo((int)Math.Round(owner.MaximumOffset * (e.Y - grab) / (double)travel));
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                base.OnMouseUp(e);
+                if (e.Button == MouseButtons.Left && Capture) Capture = false;
+            }
+
+            protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (!Capture) grab = -1; Invalidate(); }
+            protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+            protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+            protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+
+            protected override void OnMouseWheel(MouseEventArgs e)
+            {
+                owner.ScrollWheel(e);
+                base.OnMouseWheel(e);
+            }
+
+            protected override bool ProcessCmdKey(ref Message msg, Keys key)
+            {
+                int step = Theme.Scale(14, DeviceDpi);
+                switch (key)
+                {
+                    case Keys.Up: owner.ScrollTo(owner.offset - step); return true;
+                    case Keys.Down: owner.ScrollTo(owner.offset + step); return true;
+                    case Keys.Home: owner.ScrollTo(0); return true;
+                    case Keys.End: owner.ScrollTo(owner.MaximumOffset); return true;
+                    default: return base.ProcessCmdKey(ref msg, key);
+                }
+            }
+
+            internal void RefreshValue()
+            {
+                Invalidate();
+                if (IsHandleCreated) AccessibilityNotifyClients(AccessibleEvents.ValueChange, -1);
+            }
+
+            protected override AccessibleObject CreateAccessibilityInstance() { return new ScrollAccessibleObject(this); }
+
+            private sealed class ScrollAccessibleObject : ControlAccessibleObject
+            {
+                private readonly ScrollRail rail;
+
+                internal ScrollAccessibleObject(ScrollRail rail) : base(rail) { this.rail = rail; }
+
+                public override string Value
+                {
+                    get { int position = rail.owner.offset; return position.ToString(System.Globalization.CultureInfo.InvariantCulture); }
+                    set { int position; if (int.TryParse(value, out position)) rail.owner.ScrollTo(position); }
+                }
+            }
+        }
+    }
+}

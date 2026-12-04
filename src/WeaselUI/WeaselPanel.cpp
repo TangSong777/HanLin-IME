@@ -14,8 +14,7 @@
 
 namespace {
 constexpr UINT kAvoidCandidateMessage = WM_APP + 0x517;
-constexpr UINT_PTR kHoverTimer = 20261126;
-constexpr UINT_PTR kCaretTimer = 20261127;
+constexpr UINT_PTR kMotionTimer = 20261126;
 constexpr float kHoverDuration = 130.0f;
 constexpr float kCaretDurationMs = 160.0f;
 constexpr float kCaretSettlePx = 0.125f;
@@ -40,7 +39,9 @@ int LatinLetterIndex(wchar_t ch) {
 }
 bool ClientMotionEnabled() {
   BOOL animate = FALSE;
-  return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate;
+  BOOL effects = FALSE;
+  return SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0) && animate &&
+         SystemParametersInfoW(SPI_GETUIEFFECTS, 0, &effects, 0) && effects;
 }
 const wchar_t* kPanelRole = L"WeaselColorPPanelRole";
 BOOL CALLBACK CollectCandidateRects(HWND window, LPARAM param) {
@@ -331,7 +332,12 @@ void WeaselPanel::_CreateLayout() {
 
 // 更新界面
 void WeaselPanel::Refresh() {
-  if (m_ctx.preedit.str != m_octx.preedit.str &&
+  const bool preedit_changed = m_ctx.preedit.str != m_octx.preedit.str;
+  if (preedit_changed)
+    wheel_delta_ = 0;
+  if (preedit_changed || m_ctx.cinfo.currentPage != m_octx.cinfo.currentPage)
+    pressed_candidate_.reset();
+  if (preedit_changed &&
       (m_ctx.preedit.str.empty() || m_octx.preedit.str.empty() ||
        !SamePreeditIgnoringSeparators(m_octx.preedit.str, m_ctx.preedit.str)))
     _ResetCaretMotion();
@@ -528,12 +534,18 @@ LRESULT WeaselPanel::OnMouseWheel(UINT uMsg,
                                   WPARAM wParam,
                                   LPARAM lParam,
                                   BOOL& bHandled) {
-  int delta = GET_WHEEL_DELTA_WPARAM(wParam);
-  if (_UICallback && delta != 0) {
-    bool nextpage = delta < 0;
+  bHandled = true;
+  if (!_UICallback || hide_candidates || m_candidateCount == 0) {
+    wheel_delta_ = 0;
+    return 0;
+  }
+  wheel_delta_ += GET_WHEEL_DELTA_WPARAM(wParam);
+  if (std::abs(wheel_delta_) >= WHEEL_DELTA) {
+    bool nextpage = wheel_delta_ < 0;
+    // The host accepts one page action per rendered menu revision.
+    wheel_delta_ %= WHEEL_DELTA;
     _UICallback(NULL, NULL, NULL, &nextpage);
   }
-  bHandled = true;
   return 0;
 }
 
@@ -541,35 +553,19 @@ LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
                                      WPARAM wParam,
                                      LPARAM lParam,
                                      BOOL& bHandled) {
-  if (hide_candidates) {
-    bHandled = true;
-    return 0;
-  }
-  CPoint point;
-  point.x = GET_X_LPARAM(lParam);
-  point.y = GET_Y_LPARAM(lParam);
-
+  const auto pressed = std::exchange(pressed_candidate_, std::nullopt);
+  const auto target = _CandidateAt({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
   ::KillTimer(m_hWnd, AUTOREV_TIMER);
   bar_scale_ = 1.0;
   ptimer = 0;
-  {
-    // select by click
-    CRect rect = m_layout->GetCandidateRect((int)m_ctx.cinfo.highlighted);
-    if (m_istorepos)
-      rect.OffsetRect(0, m_offsetys[m_ctx.cinfo.highlighted]);
-    rect.InflateRect(DPI_SCALE(m_style.hilite_padding_x),
-                     DPI_SCALE(m_style.hilite_padding_y));
-    if (rect.PtInRect(point)) {
-      size_t i = m_ctx.cinfo.highlighted;
-      if (_UICallback) {
-        m_mouse_entry = false;
-        _UICallback(&i, NULL, NULL, NULL);
-        if (!m_status.composing)
-          DestroyWindow();
-      }
-    } else {
-      RedrawWindow();
-    }
+  if (pressed && pressed == target && _UICallback) {
+    auto index = *pressed;
+    m_mouse_entry = false;
+    _UICallback(&index, nullptr, nullptr, nullptr);
+    if (!m_status.composing)
+      DestroyWindow();
+  } else {
+    RedrawWindow();
   }
   bHandled = true;
   return 0;
@@ -579,6 +575,7 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
                                        WPARAM wParam,
                                        LPARAM lParam,
                                        BOOL& bHandled) {
+  pressed_candidate_.reset();
   if (hide_candidates) {
     bHandled = true;
     return 0;
@@ -661,27 +658,12 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
         }
       }
     }
-    // select by click relative actions
-    for (size_t i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
-      CRect rect = m_layout->GetCandidateRect((int)i);
-      if (m_istorepos)
-        rect.OffsetRect(0, m_offsetys[i]);
-      rect.InflateRect(DPI_SCALE(m_style.hilite_padding_x),
-                       DPI_SCALE(m_style.hilite_padding_y));
-      if (rect.PtInRect(point)) {
-        bar_scale_ = 0.8f;
-        // modify highlighted
-        if (i != m_ctx.cinfo.highlighted) {
-          if (_UICallback)
-            _UICallback(NULL, &i, NULL, NULL);
-        } else {
-          RedrawWindow();
-        }
-        ptimer = UINT_PTR(this);
-        ::SetTimer(m_hWnd, AUTOREV_TIMER, 1000, &WeaselPanel::OnTimer);
-        bHandled = true;
-        return 0;
-      }
+    pressed_candidate_ = _CandidateAt(point);
+    if (pressed_candidate_) {
+      bar_scale_ = 0.8f;
+      RedrawWindow();
+      ptimer = UINT_PTR(this);
+      ::SetTimer(m_hWnd, AUTOREV_TIMER, 1000, &WeaselPanel::OnTimer);
     }
   }
   bHandled = true;
@@ -730,23 +712,13 @@ LRESULT WeaselPanel::OnMouseMove(UINT uMsg,
   }
   m_lastMousePos = ptScreen;
 
-  for (size_t i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
-    CRect rect = m_layout->GetCandidateRect((int)i);
-    if (m_istorepos)
-      rect.OffsetRect(0, m_offsetys[i]);
-    rect.InflateRect(DPI_SCALE(m_style.hilite_padding_x),
-                     DPI_SCALE(m_style.hilite_padding_y));
-    if (rect.PtInRect(point)) {
-      if (m_style.hover_type == UIStyle::HoverType::HILITE) {
-        if (i != m_ctx.cinfo.highlighted && _UICallback)
-          _UICallback(NULL, &i, NULL, NULL);
-      } else {
-        _SetCandidateHover(static_cast<int>(i));
-      }
-      return 0;
-    }
+  auto index = _CandidateAt(point);
+  if (index && m_style.hover_type == UIStyle::HoverType::HILITE) {
+    if (*index != m_ctx.cinfo.highlighted && _UICallback)
+      _UICallback(nullptr, &*index, nullptr, nullptr);
+  } else {
+    _SetCandidateHover(index ? static_cast<int>(*index) : -1);
   }
-  _SetCandidateHover(-1);
   return 0;
 }
 
@@ -754,27 +726,51 @@ LRESULT WeaselPanel::OnMouseLeave(UINT uMsg,
                                   WPARAM wParam,
                                   LPARAM lParam,
                                   BOOL& bHandled) {
+  pressed_candidate_.reset();
+  wheel_delta_ = 0;
   _SetCandidateHover(-1);
   m_lastMousePos = {-1, -1};
   m_mouse_entry = false;
   return 0;
 }
 
+std::optional<size_t> WeaselPanel::_CandidateAt(CPoint point) {
+  if (!m_layout || hide_candidates) return std::nullopt;
+  for (size_t i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
+    CRect rect = m_layout->GetCandidateRect(static_cast<int>(i));
+    if (m_istorepos) rect.OffsetRect(0, m_offsetys[i]);
+    rect.InflateRect(DPI_SCALE(m_style.hilite_padding_x),
+                     DPI_SCALE(m_style.hilite_padding_y));
+    if (rect.PtInRect(point)) return i;
+  }
+  return std::nullopt;
+}
+
 void WeaselPanel::_SetCandidateHover(int index) {
   if (index == hover_target_) return;
   hover_target_ = index;
-  hover_starts_ = hover_amounts_;
-  hover_start_tick_ = GetTickCount64();
-  if (!ClientMotionEnabled() || !::SetTimer(m_hWnd, kHoverTimer, 16, nullptr)) {
-    ::KillTimer(m_hWnd, kHoverTimer);
-    hover_amounts_.fill(0);
-    if (index >= 0) hover_amounts_[index] = 1.0f;
+  if (index < 0 && std::none_of(hover_amounts_.begin(), hover_amounts_.end(),
+                                [](float amount) { return amount > 0.0f; })) {
+    hover_start_tick_ = 0;
+    _StopIdleMotionTimer();
+    return;
   }
+  hover_starts_ = hover_amounts_;
+  if (_StartMotionTimer()) {
+    hover_start_tick_ = GetTickCount64();
+    return;
+  }
+  hover_start_tick_ = 0;
+  _StopIdleMotionTimer();
+  hover_amounts_.fill(0);
+  if (index >= 0) hover_amounts_[index] = 1.0f;
   RedrawWindow();
 }
 
 void WeaselPanel::_ResetCandidateHover() {
-  ::KillTimer(m_hWnd, kHoverTimer);
+  pressed_candidate_.reset();
+  hover_start_tick_ = 0;
+  _StopIdleMotionTimer();
   hover_target_ = -1;
   hover_amounts_.fill(0);
   m_lastMousePos = {-1, -1};
@@ -814,9 +810,23 @@ void WeaselPanel::_DrawCandidateHover(CRect bounds, float text_center_y,
 }
 
 void WeaselPanel::_ResetCaretMotion() {
-  ::KillTimer(m_hWnd, kCaretTimer);
   caret_motion_start_ = 0;
+  _StopIdleMotionTimer();
   caret_positioned_ = false;
+}
+
+bool WeaselPanel::_StartMotionTimer() {
+  if (!motion_enabled_) return false;
+  if (!motion_timer_running_)
+    motion_timer_running_ = ::SetTimer(m_hWnd, kMotionTimer, 16, nullptr) != 0;
+  return motion_timer_running_;
+}
+
+void WeaselPanel::_StopIdleMotionTimer() {
+  if (motion_timer_running_ && !caret_motion_start_ && !hover_start_tick_) {
+    ::KillTimer(m_hWnd, kMotionTimer);
+    motion_timer_running_ = false;
+  }
 }
 
 float WeaselPanel::_CaretPosition(ULONGLONG now) const {
@@ -881,16 +891,14 @@ void WeaselPanel::_DrawCaret(float x, float top, float bottom, const D2D1_COLOR_
   x = std::clamp(x, half_width, rcw.Width() - half_width);
   const auto now = GetTickCount64();
   if (!caret_positioned_ || x != caret_target_) {
-    const bool in_motion = caret_motion_start_ != 0;
     const float from = _CaretPosition(now);
-    const bool animate = caret_positioned_ && IsWindowVisible() && ClientMotionEnabled() &&
+    const bool animate = caret_positioned_ && IsWindowVisible() &&
                          std::abs(x - from) > kCaretSettlePx;
     caret_positioned_ = true;
     caret_from_ = from;
     caret_target_ = x;
-    // Keep the timer cadence when key repeats retarget the in-flight caret.
-    caret_motion_start_ = animate && (in_motion || ::SetTimer(m_hWnd, kCaretTimer, 16, nullptr)) ? now : 0;
-    if (!caret_motion_start_ && in_motion) ::KillTimer(m_hWnd, kCaretTimer);
+    caret_motion_start_ = animate && _StartMotionTimer() ? now : 0;
+    _StopIdleMotionTimer();
   }
   const float left = _CaretPosition(now) - half_width;
   const float height = (bottom - top) * 0.72f;
@@ -1386,8 +1394,11 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
     ShowWindow(SW_HIDE);
     return;
   }
-  // turn off WS_EX_TRANSPARENT, for better resp performance
-  ModifyStyleEx(WS_EX_TRANSPARENT, WS_EX_LAYERED);
+  // Candidate rows are clickable. The independent mode tip lets clicks pass through.
+  if (_IsModeTip())
+    ModifyStyleEx(0, WS_EX_LAYERED | WS_EX_TRANSPARENT);
+  else
+    ModifyStyleEx(WS_EX_TRANSPARENT, WS_EX_LAYERED);
   GetClientRect(&rcw);
 
   // Per-paint field watch, noisy, so only compiled in when explicitly asked for
@@ -1430,12 +1441,9 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
     CRect auxrc = m_layout->GetAuxiliaryRect();
     CRect preeditrc = m_layout->GetPreeditRect();
     if (m_istorepos) {
-      CRect* rects = new CRect[m_candidateCount];
-      int* btmys = new int[m_candidateCount];
-      for (auto i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
+      std::array<CRect, MAX_CANDIDATES_COUNT> rects;
+      for (auto i = 0; i < m_candidateCount; ++i)
         rects[i] = m_layout->GetCandidateRect(i);
-        btmys[i] = rects[i].bottom;
-      }
       if (m_candidateCount) {
         if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.str.empty())
           m_offsety_preedit =
@@ -1452,17 +1460,15 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
       else if (!m_layout->IsInlinePreedit() && !m_ctx.preedit.str.empty())
         base_gap = preeditrc.Height() + m_style.spacing;
 
-      for (auto i = 0; i < m_candidateCount && i < MAX_CANDIDATES_COUNT; ++i) {
+      for (auto i = 0; i < m_candidateCount; ++i) {
         if (i == 0)
           m_offsetys[i] =
-              btmys[m_candidateCount - i - 1] - base_gap - rects[i].bottom;
+              rects[m_candidateCount - 1].bottom - base_gap - rects[i].bottom;
         else
           m_offsetys[i] = (rects[i - 1].top + m_offsetys[i - 1] -
                            DPI_SCALE(m_style.candidate_spacing)) -
                           rects[i].bottom;
       }
-      delete[] rects;
-      delete[] btmys;
     }
     // background and candidates back, hilite back drawing start
     if ((!m_ctx.empty() && !m_style.inline_preedit) ||
@@ -1631,6 +1637,7 @@ LRESULT WeaselPanel::OnCreate(UINT uMsg,
                               LPARAM lParam,
                               BOOL& bHandled) {
   m_mouse_entry = false;
+  motion_enabled_ = ClientMotionEnabled();
 #ifdef HANLIN_PANEL
   // Receive candidate hover and clicks without taking focus from the editor.
   EnableWindow(TRUE);
@@ -1649,6 +1656,7 @@ LRESULT WeaselPanel::OnDestroy(UINT uMsg,
                                BOOL& bHandled) {
   _ResetCandidateHover();
   _ResetCaretMotion();
+  wheel_delta_ = 0;
   stock_dib_.Clear();
   RemovePropW(m_hWnd, kPanelRole);
   m_lastMousePos = {-1, -1};
@@ -1669,7 +1677,7 @@ void WeaselPanel::_RepositionModeTip() {
     EnumWindows(CollectCandidateRects, reinterpret_cast<LPARAM>(&candidates));
     const SIZE size{window.right - window.left, window.bottom - window.top};
     const auto target = weasel::PlaceModeTip(
-        m_caret, size, monitor.rcWork, std::move(candidates), (std::max)(2, DPI_SCALE(4)));
+        m_caret, size, monitor.rcWork, std::move(candidates), (std::max)(2, DPI_SCALE(4)), m_center_input);
     if (target) {
       m_modeTipPlaced = (target->left == window.left && target->top == window.top) ||
           SetWindowPos(HWND_TOPMOST, target->left, target->top, 0, 0,
@@ -1683,30 +1691,41 @@ LRESULT WeaselPanel::OnTimerMessage(UINT uMsg,
                                     WPARAM wParam,
                                     LPARAM lParam,
                                     BOOL& bHandled) {
-  if (wParam == kCaretTimer) {
-    if (!caret_motion_start_ || !IsWindowVisible()) {
-      _ResetCaretMotion();
-      return 0;
-    }
-    if (!ClientMotionEnabled() ||
-        std::abs(_CaretPosition(GetTickCount64()) - caret_target_) <= kCaretSettlePx) {
-      ::KillTimer(m_hWnd, kCaretTimer);
-      caret_motion_start_ = 0;
-    }
-    RedrawWindow();
-  } else if (wParam == kHoverTimer) {
-    if (!IsWindowVisible()) return 0;
-    const float t = (std::min)(1.0f, (GetTickCount64() - hover_start_tick_) / kHoverDuration);
+  if (wParam != kMotionTimer) {
+    bHandled = false;
+    return 0;
+  }
+  if (!motion_timer_running_) return 0;  // A stopped timer may have queued a message.
+  if (!IsWindowVisible()) {
+    _ResetCaretMotion();
+    _ResetCandidateHover();
+    return 0;
+  }
+  const auto now = GetTickCount64();
+  if (caret_motion_start_ && (!motion_enabled_ ||
+      std::abs(_CaretPosition(now) - caret_target_) <= kCaretSettlePx))
+    caret_motion_start_ = 0;
+  if (hover_start_tick_) {
+    const float t = motion_enabled_
+        ? (std::min)(1.0f, (now - hover_start_tick_) / kHoverDuration)
+        : 1.0f;
     const float rest = 1.0f - t;
     for (int i = 0; i < m_candidateCount; ++i) {
       const float target = i == hover_target_ ? 1.0f : 0.0f;
       hover_amounts_[i] = target + (hover_starts_[i] - target) * rest * rest * rest;
     }
-    if (t >= 1.0f) ::KillTimer(m_hWnd, kHoverTimer);
-    RedrawWindow();
-  } else {
-    bHandled = false;
+    if (t >= 1.0f) hover_start_tick_ = 0;
   }
+  _StopIdleMotionTimer();
+  RedrawWindow();
+  return 0;
+}
+
+LRESULT WeaselPanel::OnSettingChange(UINT, WPARAM, LPARAM, BOOL& handled) {
+  motion_enabled_ = ClientMotionEnabled();
+  if (!motion_enabled_ && motion_timer_running_)
+    OnTimerMessage(WM_TIMER, kMotionTimer, 0, handled);
+  handled = false;
   return 0;
 }
 
@@ -1725,6 +1744,7 @@ LRESULT WeaselPanel::OnAvoidCandidate(UINT, WPARAM, LPARAM, BOOL&) {
 
 LRESULT WeaselPanel::OnPanelShow(UINT, WPARAM shown, LPARAM, BOOL& handled) {
   if (!shown) {
+    wheel_delta_ = 0;
     _ResetCaretMotion();
     _ResetCandidateHover();
     m_mouse_entry = false;
@@ -1737,13 +1757,16 @@ LRESULT WeaselPanel::OnPanelShow(UINT, WPARAM shown, LPARAM, BOOL& handled) {
   return 0;
 }
 
-void WeaselPanel::MoveTo(RECT const& rc) {
+void WeaselPanel::MoveTo(RECT const& rc, bool centered) {
+  const bool placement_changed = centered != m_center_input;
+  m_center_input = centered;
+  if (placement_changed) m_sticky = false;
   const bool same_caret = EqualRect(&m_caret, &rc);
   m_caret = rc;
   if (!m_layout)
     return;  // avoid handling nullptr in _RepositionWindow
   if (_IsModeTip()) {
-    if (!same_caret || !IsWindowVisible()) _RepositionWindow(true);
+    if (placement_changed || !same_caret || !IsWindowVisible()) _RepositionWindow(true);
     return;
   }
   if (m_layout->ShouldDisplayStatusIcon()) {
@@ -1762,6 +1785,12 @@ void WeaselPanel::MoveTo(RECT const& rc) {
   // made every key stroke look like a new location and caused visible jumps.
   CRect candidateAnchor(rc);
   candidateAnchor.OffsetRect(0, 6);
+  if (centered || placement_changed) {
+    m_inputPos = candidateAnchor;
+    _RepositionWindow(true);
+    if (m_redraw_by_monitor_change) RedrawWindow();
+    return;
+  }
   // The conditions for resetting the sticky state:
   // 1. When the input session ends (ctx.empty() is true)
   // 2. When the input position changes significantly (the position change
@@ -1849,17 +1878,17 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
       m_redraw_by_monitor_change = true;
     }
   }
-  RECT rcWindow;
-  GetWindowRect(&rcWindow);
-  int width = (rcWindow.right - rcWindow.left);
-  int height = (rcWindow.bottom - rcWindow.top);
+  RECT current = {};
+  if (!::GetWindowRect(m_hWnd, &current)) return;
+  int width = current.right - current.left;
+  int height = current.bottom - current.top;
   // keep panel visible
   rcWorkArea.right -= width;
   rcWorkArea.bottom -= height;
-  int x = m_inputPos.left;
+  int x = m_inputPos.left - (m_center_input ? width / 2 : 0);
   int y = m_inputPos.bottom;
   if (DPI_SCALE(m_style.shadow_radius)) {
-    x -= (DPI_SCALE(m_style.shadow_offset_x) >= 0 ||
+    if (!m_center_input) x -= (DPI_SCALE(m_style.shadow_offset_x) >= 0 ||
           COLORTRANSPARENT(m_style.shadow_color))
              ? m_layout->offsetX
              : (m_layout->offsetX / 2);
@@ -1870,7 +1899,7 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
                : (m_layout->offsetY / 2);
   }
   // for vertical text layout, flow right to left, make window left side
-  if (m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT &&
+  if (!m_center_input && m_style.layout_type == UIStyle::LAYOUT_VERTICAL_TEXT &&
       !m_style.vertical_text_left_to_right) {
     x += m_layout->offsetX - width;
     if (DPI_SCALE(m_style.shadow_offset_x) < 0)
@@ -1908,14 +1937,12 @@ void WeaselPanel::_RepositionWindow(const bool& adj) {
   // m_inputPos remains the caret anchor. Never replace its bottom coordinate
   // with the panel's clamped y position: doing so feeds a window coordinate
   // back into the next caret comparison and makes the popup drift.
-  RECT previous = {};
-  ::GetWindowRect(m_hWnd, &previous);
-  if (previous.left != x || previous.top != y)
+  if (current.left != x || current.top != y) {
     SetWindowPos(HWND_TOPMOST, x, y, 0, 0,
                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
-  RECT current = {};
+    if (!::GetWindowRect(m_hWnd, &current)) return;
+  }
   if (GetPropW(m_hWnd, kPanelRole) == reinterpret_cast<HANDLE>(1) &&
-      ::GetWindowRect(m_hWnd, &current) &&
       !EqualRect(&m_lastCandidateRect, &current)) {
     m_lastCandidateRect = current;
     EnumWindows(NotifyModeTip, 0);  // includes size-only changes near a tip

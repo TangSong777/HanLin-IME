@@ -63,9 +63,12 @@ namespace HanLin.Tools
                 }
                 switch (action)
                 {
-                    case Action.Stats: using (var window = new StatsWindow(host)) Application.Run(window); break;
+                    case Action.Stats: new StatsWindow(host).ShowDialog(); break;
                     case Action.Words: using (var window = new WordWindow(host)) Application.Run(window); break;
-                    case Action.Settings: using (var window = new SettingsWindow(host)) Application.Run(window); break;
+                    case Action.Settings:
+                        var screen = Screen.FromPoint(anchor ?? Cursor.Position);
+                        using (var window = new SettingsWindow(host, screen)) Application.Run(window);
+                        break;
                     case Action.CloudSync: using (var window = new SyncWindow(host)) Application.Run(window); break;
                     case Action.Data: Process.Start(new ProcessStartInfo(host.DirectoryPath) { UseShellExecute = true }); break;
                 }
@@ -91,7 +94,7 @@ namespace HanLin.Tools
                 try { today = host.Stats().Today.ToString("N0"); }
                 catch (IOException) { today = "读取失败"; }
                 catch (UnauthorizedAccessException) { today = "读取失败"; }
-                menu.AddAction("今日打字  " + today, "today", () => { }).Enabled = false;
+                menu.AddStatus("今日打字  " + today, "today");
                 menu.AddAction("打字统计", "stats", () => choice = Action.Stats);
                 menu.AddAction("词库管理", "words", () => choice = Action.Words);
                 menu.AddAction("设置…", "settings", () => choice = Action.Settings);

@@ -10,7 +10,7 @@
 
 | | |
 |---|---|
-| 版本 | `1.3.0` |
+| 版本 | `1.4.0` |
 | 运行环境 | Windows 10 / 11 x64 |
 | 前端与引擎 | HanLinTip（x64、x86） / librime `1.17.0`（x64） |
 | 安装包 | `HanLin-Setup-<版本>.exe` |
@@ -99,7 +99,7 @@
 |---|---|
 | 系统输入法切换入口 | 「淋」字主图标（珊瑚红三点水 + 黑色「林」） |
 | 任务栏通知区 | 寒淋后台显示当前「中」/「英」状态，右击打开寒淋菜单 |
-| Shift 切换中英文 | 光标旁浮动「中」/「英」提示，3 秒后消失 |
+| Shift 切换中英文 | 提示短暂显示在光标左下方；没有可用光标时显示在屏幕中下方 |
 | 词条工具 | 同一份字形的小图标 |
 
 图标源文件在 `src/HanLin/icons/`，改字形后重跑生成脚本即可。
@@ -249,7 +249,7 @@ cC 1 0 0 / 4      →  100/4=25.0
 静默安装（需在已提权终端中运行）：
 
 ```powershell
-.\HanLin-Setup-1.3.0.exe /VERYSILENT /NORESTART /SUPPRESSMSGBOXES
+.\HanLin-Setup-1.4.0.exe /VERYSILENT /NORESTART /SUPPRESSMSGBOXES
 ```
 
 ### 安装布局
@@ -271,7 +271,7 @@ cC 1 0 0 / 4      →  100/4=25.0
 
 | 操作 | 效果 |
 |---|---|
-| `Shift`（输入框内短按） | 切换中英文（引擎内置行为） |
+| `Shift`（短按） | 切换中英文（引擎内置行为） |
 | 主键盘 `1`–`5`（当前页可见编号） | 选词；`6`–`9`、`0` 不参与选词 |
 | `=` 有候选时 / `-` 已翻页时 | 下一页 / 上一页 |
 | `-` 仍在第 1 页 | 写进输入串 `-`（不参与组词） |
@@ -410,9 +410,9 @@ pwsh -NoProfile -File (Join-Path $install 'Migrate-HanLinUserData.ps1') -Source 
 
 ### 云同步（可选）
 
-在「设置 → 数据 → 云同步」配对后，点「立即同步」即可按当前状态合并云端词频并上传。本期词频操作要求输入法后端释放该用户词库，避免影响正在进行的输入；需要 Windows PowerShell 7（`pwsh`）。配对和查看状态无需退出。服务器管理员可以读取同步内容，设备凭据保存在本机并由 DPAPI 加密。
+在「设置 → 数据 → 云同步」配对后，点「立即同步」即可同步输入方案配置、自定义短语、词库与皮肤资源，并合并学习词频。首次恢复可以从空白用户目录建库。云端配置先校验和备份，写入后自动重新部署。需要 PowerShell 7（`pwsh`）。
 
-默认只同步用户词频文本，合并前留本地备份。新机还没有可合并词库时，先输入并选词再同步。备份保留旧数据，下载或合并失败不会推进同步基线。需要迁移配置时可通过 CLI 显式选择 `-IncludeConfig`。完整说明见 [`docs/CLOUD-SYNC.md`](docs/CLOUD-SYNC.md)。
+配对后每天空闲时自动同步一次，可在设置里关闭。只有下载内容有变化时才应用配置。本机与云端同时改动同一个配置文件时会保留两端并提示处理。设备凭据由本机 DPAPI 保护，服务端管理员可以读取已同步的内容。完整说明见 [云同步](docs/CLOUD-SYNC.md)。
 
 ## 已知限制
 
@@ -420,7 +420,7 @@ pwsh -NoProfile -File (Join-Path $install 'Migrate-HanLinUserData.ps1') -Source 
 
 | 现象 | 原因 |
 |---|---|
-| 输入框外无法切换中英文 | 无 TSF 会话；本项目不含键鼠钩子 |
+| 个别应用中短按 Shift 无效 | 应用可能未把按键交给 Windows TSF。可用 Windows 的输入法切换入口。 |
 | 裸 `Shift` 仅在输入框内短按生效 | librime `ascii_composer` 的既有行为，本项目未改动引擎 |
 | 组合中输入 `-` 或 `_` | 符号以原样参与造句。候选翻页后按 `-` 返回上一页 |
 | `Tab` 在拼音组合中用于移动光标 | 有意映射 |
@@ -558,7 +558,7 @@ pwsh -NoProfile -File .\src\build-panel-bench.ps1 -Run
 # 宿主兼容与 TSF 身份判定
 cmd /c .\src\build-support\test-host.cmd && .\src\dist\host-regression.exe
 
-# 安装器逻辑（配置改写、边界输入、临时文件提取）
+# 安装器逻辑（所选目录、同款覆盖、数据保留、其他产品目录拦截）
 pwsh -File .\src\installer\harness\run-harness.ps1
 ```
 

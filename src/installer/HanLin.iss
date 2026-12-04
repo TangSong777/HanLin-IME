@@ -1,5 +1,6 @@
+#define HanLinProduct "IME"
 #define MyAppName "寒淋输入法"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppVersionQuad MyAppVersion + ".0"
 #define MyAppPublisher "TangSong777"
 #define MyAppURL "https://github.com/TangSong777/HanLin-IME"
@@ -14,23 +15,21 @@
 
 [Setup]
 AppId={{8F3A7C21-4D6B-4E59-9A2F-7C1B5E8D3A04}
-AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 VersionInfoVersion={#MyAppVersionQuad}
 VersionInfoProductName={#MyAppName}
+VersionInfoDescription={#MyAppName} 安装程序
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 DefaultDirName={code:DefaultInstallDir}
-DefaultGroupName={#MyAppName}
 UsePreviousAppDir=no
 LicenseFile=payload\LICENSE.txt
 OutputDir=output
 OutputBaseFilename=HanLin-Setup-{#MyAppVersion}
 SetupIconFile=..\HanLin\icons\hanlin.ico
 PrivilegesRequired=admin
-UninstallDisplayName={#MyAppName}
 UninstallDisplayIcon={app}\HanLinHost.exe
 
 [Files]
@@ -66,7 +65,7 @@ Name: "{group}\卸载寒淋输入法"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\HanLinHost.exe"; Parameters: "--enable-profile"; Flags: runasoriginaluser runhidden waituntilterminated; Check: StartAfterSetup
-Filename: "{app}\HanLinHost.exe"; Description: "{cm:HanLinLaunch,{#MyAppName}}"; Flags: postinstall runasoriginaluser nowait skipifsilent; Check: StartAfterSetup
+Filename: "{app}\HanLinHost.exe"; Description: "{cm:HanLinLaunch,{cm:HanLinIMEName}}"; Flags: postinstall runasoriginaluser nowait skipifsilent; Check: StartAfterSetup
 Filename: "{app}\HanLinHost.exe"; Flags: runasoriginaluser nowait skipifnotsilent; Check: StartAfterSetup
 
 [UninstallRun]
@@ -91,12 +90,6 @@ var
 begin
   Result := '';
   AppDir := WizardDirValue;
-  if FileExists(AddBackslash(AppDir) + 'WeaselServer.exe') or
-     FileExists(AddBackslash(AppDir) + 'WeaselSetup.exe') then
-  begin
-    Result := '所选目录中已有其他输入法。请选择独立的寒淋安装目录。';
-    Exit;
-  end;
   ExistingHost := AddBackslash(AppDir) + 'HanLinHost.exe';
   if FileExists(ExistingHost) then
   begin

@@ -94,4 +94,9 @@ inline RECT FallbackAnchor(const RECT& view) {
   const LONG y = view.bottom - 80;
   return {x, y, x + 1, y + 20};
 }
+inline RECT LowerCenterAnchor(const RECT& work, LONG percent = 80) {
+  const LONG x = work.left + (work.right - work.left) / 2;
+  const LONG y = work.top + (work.bottom - work.top) * percent / 100;
+  return {x, y - 1, x + 1, y};
+}
 }
