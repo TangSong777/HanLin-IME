@@ -3,6 +3,7 @@ param(
     [string]$EngineDll = (Join-Path $PSScriptRoot 'dist\rime.dll'),
     [string]$OutputRoot = (Join-Path $PSScriptRoot 'output'),
     [string]$SharedDataDir,
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version,
     [switch]$BuildRegression
 )
 
@@ -14,7 +15,7 @@ $boost = Get-BoostRoot
 $source = Join-Path $PSScriptRoot 'HanLin'
 $engine = (Get-Item -LiteralPath $EngineDll).FullName
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)
-$version = Get-HanLinVersion (Join-Path $PSScriptRoot 'installer\HanLin.iss')
+if (-not $Version) { $Version = Get-HanLinVersion (Join-Path $PSScriptRoot 'installer\HanLin.iss') }
 $sourceFingerprint = Get-HanLinSourceFingerprint $PSScriptRoot
 $shared = $null
 if ($SharedDataDir) {
@@ -33,7 +34,7 @@ try {
             ('-DHANLIN_BUILD_HOST=ON -DBOOST_ROOT="{0}"' -f $boost)
         } else { '-DHANLIN_BUILD_HOST=OFF' }
         $regression = if ($BuildRegression) { 'ON' } else { 'OFF' }
-        $command = 'call "{0}" >nul && "{1}" -S "{2}" -B "{3}" -GNinja -DCMAKE_BUILD_TYPE=Release -DHANLIN_BUILD_REGRESSION={4} {5} && "{1}" --build "{3}"' -f $vcvars, $cmake, $source, $build, $regression, $options
+        $command = 'call "{0}" >nul && "{1}" -S "{2}" -B "{3}" -GNinja -DCMAKE_BUILD_TYPE=Release -DHANLIN_BUILD_REGRESSION={4} -DHANLIN_VERSION={5} {6} && "{1}" --build "{3}"' -f $vcvars, $cmake, $source, $build, $regression, $Version, $options
         & cmd.exe /d /c $command
         if ($LASTEXITCODE -ne 0) { throw "HanLin $architecture build failed ($LASTEXITCODE)" }
     }
@@ -62,7 +63,7 @@ foreach ($artifact in (Get-HanLinBuildArtifacts).GetEnumerator()) {
     $hashes[$artifact.Key] = (Get-FileHash -LiteralPath (Join-Path $output $artifact.Value)).Hash
 }
 $manifest = [ordered]@{
-    version = $version
+    version = $Version
     sourceFingerprint = $sourceFingerprint
     artifacts = $hashes
 }

@@ -39,6 +39,12 @@ $extra = @(
   @('ESP32', 'esp32', '100000'),
   @('STM32', 'stm32', '100000')
 )
+# 用户明确要求「即使首字母是元音也要参与造句」的词。
+# 下方 ^[aeiouv] 的过滤会跳过它们（避免误触后干扰组句），
+# 但用户确认需要这几个出候选，所以放行，并且只给普通权重 1000。
+$forceInclude = @('Anthropic','Arduino','AutoCAD','English','Excel','Obsidian',
+                  'OpenAI','OpenCode','Ubuntu','Undertale','VMware','VSCode','VisualStudio')
+
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($entry in $extra) {
   $pair = "$($entry[0])`t$($entry[1])"
@@ -55,7 +61,7 @@ foreach ($line in [IO.File]::ReadAllLines($CustomPhrase, $enc)) {
   # 原因：u 是 ubuntu 的合法首音节，误触 u 后整句会被接成「Ubuntu去哪里」
   # （输入 uqnali，本意 qunali → 去那里）。这类词只要参与造句，无论权重多低，
   # 都是该输入串的唯一解析，降权没用，只能让它不参与造句。
-  if ($code -match '^[aeiouv]') { continue }
+  if (($code -match '^[aeiouv]') -and ($forceInclude -notcontains $word)) { continue }
   $pair = "$word`t$code"
   if ($seen.Add($pair)) { $lines.Add("$pair`t1000") }
 }

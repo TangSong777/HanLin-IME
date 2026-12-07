@@ -342,7 +342,7 @@ function keypad_input.init(env)
     -- calc 模式：运算符也属于活跃输入，交给计算器翻译器求值
     local active
     if calc then
-      active = raw:match("^([A-Za-z'0-9%+%-%*/%.]*)") or ""
+      active = raw
     elseif env.dynamic_symbols and raw:sub(1, 2) ~= "cC" then
       active = raw
     else
@@ -390,7 +390,8 @@ function keypad_input.func(key, env)
   local key_repr = key:repr():gsub("CapsLock%+", ""):gsub("Lock%+", "")
   local bare = key_repr:gsub("Release%+", ""):gsub("^Shift%+", "")
   local calc_input = context.input or ""
-  local calc_mode = calc_input:sub(1, 2) == "cC"
+  local wanxiang = env.engine.schema.schema_id == "wanxiang"
+  local calc_mode = wanxiang and calc_input:sub(1, 1) == "V" or calc_input:sub(1, 2) == "cC"
   local mixed = env.tail ~= "" or env.buffer ~= "" or env.literal_only or
       (env.dynamic_symbols and not calc_mode and calc_input:find("[^A-Za-z'0-9 ]"))
   local shift = bare == "Shift_L" or bare == "Shift_R"
@@ -413,11 +414,10 @@ function keypad_input.func(key, env)
   if key:release() then return 2 end
   if context.get_option and context:get_option("ascii_mode") then return 2 end
 
-  -- 计算器模式：input 以 cC 开头时，把数字与小键盘运算符送进真实输入串，
-  -- 交给 lua_translator@*calc_translator 求值。其它模式下这些键的行为完全不变。
+  -- 万象的 V 计算器直接接收算式字符，数字选词仍用于普通拼音。
   if calc_mode then
     local calc_ch = nil
-    -- 只认小键盘：主键盘数字仍是选词键，主键盘符号仍走标点/字面量逻辑。
+    -- 万象计算器也允许从主键盘输入算式，普通拼音的主键盘数字用于选词。
     if key_repr:match("^KP_(%d)$") then calc_ch = key_repr:match("^KP_(%d)$")
     elseif key_repr == "KP_Add" then calc_ch = "+"
     elseif key_repr == "KP_Subtract" then calc_ch = "-"
@@ -425,13 +425,33 @@ function keypad_input.func(key, env)
     elseif key_repr == "KP_Divide" then calc_ch = "/"
     elseif key_repr == "KP_Decimal" then calc_ch = "."
     end
-    -- 尾巴非空说明主键盘敲了字面量：不接管，交回原有逻辑，避免吞字符。
+    if wanxiang and not calc_ch then
+      local symbol = punctuation_value(key_repr)
+      calc_ch = key_repr:match("^%d$") or (symbol and symbol:match("^[+%-%*/.%%%^()%[%],=]$"))
+    end
     if calc_ch and env.tail == "" then
       local raw = calc_input
       local pos = math.max(0, math.min(context.caret_pos or #calc_input, #calc_input))
       env.edit_raw(insert_at(raw, pos, calc_ch), pos + #calc_ch, true)
       return 1
     end
+  end
+  if wanxiang and bare == "grave" and not context:is_composing() then
+    env.edit_raw(string.char(96), 1, true)
+    return 1
+  end
+  if wanxiang and calc_input:byte(1) == 96 then return 2 end
+  if wanxiang and not calc_mode and (key_repr == "slash" or key_repr == "/") and context:is_composing() then
+    if mixed then
+      local output = env.buffer .. (context:get_commit_text() or calc_input) .. env.tail
+      env.clear_virtual_state()
+      context:clear()
+      env.engine:commit_text(output .. "/")
+    else
+      context:commit()
+      env.engine:commit_text("/")
+    end
+    return 1
   end
   -- 主键盘数字：只用于选词，绝不作为输入字符。
   --
@@ -531,7 +551,7 @@ function keypad_input.func(key, env)
   if env.prefix_cursor ~= nil then
     local raw = env.raw_buffer .. (context.input or "") .. env.tail
     local pos = env.prefix_cursor
-    local value = keypad_literals[key_repr] or (key_repr ~= "apostrophe" and env.punctuation(key_repr)) or
+    local value = keypad_literals[key_repr] or (key_repr ~= "apostrophe" and key_repr ~= "slash" and env.punctuation(key_repr)) or
         (is_letter_or_apostrophe(key_repr) and letter_value(key_repr))
     local handled = true
     if value then raw = insert_at(raw, pos, value); pos = pos + #value
@@ -573,7 +593,7 @@ function keypad_input.func(key, env)
     return 1
   end
   if context:is_composing() then
-    keypad_value = keypad_value or (key_repr ~= "apostrophe" and env.punctuation(key_repr))
+    keypad_value = keypad_value or (key_repr ~= "apostrophe" and key_repr ~= "slash" and env.punctuation(key_repr))
   end
 
   -- Keep the top-row candidate keys as the only numbered candidate selector.

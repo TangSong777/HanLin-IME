@@ -1,5 +1,6 @@
 #include "TsfObjects.h"
 #include "TrayIcon.h"
+#include "WanxiangLexicon.h"
 
 #include <InputHostCompatibility.h>
 #include <WeaselUI.h>
@@ -32,7 +33,7 @@ constexpr UINT_PTR kCheckAutoSync = 2;
 constexpr UINT kSessionSweepInterval = 60000;
 constexpr UINT kAutoSyncCheckInterval = 120000;
 constexpr int32_t kRimeControlModifier = 1 << 2;
-constexpr char kSchema[] = "rime_ice";
+constexpr char kSchema[] = "wanxiang";
 constexpr wchar_t kDataRevision[] = L"hanlin-data.revision";
 constexpr ULONGLONG kSessionIdleTime = 5 * 60 * 1000;
 
@@ -245,38 +246,109 @@ class EngineHost {
   }
 
   bool Deploy(bool full = true) {
+    if (!ConfigureSchemaList() || !MigrateSettings()) return false;
     if (full) {
       if (!api_->deploy()) return false;
     } else if (!RIME_API_AVAILABLE(api_, run_task) || !api_->run_task("workspace_update")) {
       return false;
     }
+    return HasSchema() && api_->deploy_config_file("hanlin.yaml", "config_version");
+  }
+
+  bool UpdateInstallation() const {
+    return RIME_API_AVAILABLE(api_, run_task) && api_->run_task("installation_update");
+  }
+
+  bool HasSchema() const {
     RimeConfig schema{};
     if (!api_->schema_open(kSchema, &schema)) return false;
     const char* id = api_->config_get_cstring(&schema, "schema/schema_id");
     const bool available = id && std::string_view(id) == kSchema;
     api_->config_close(&schema);
-    return available && api_->deploy_config_file("hanlin.yaml", "config_version");
+    return available;
+  }
+
+  const RimeLeversApi* Levers() const {
+    const auto module = api_->find_module("levers");
+    return module && module->get_api
+        ? reinterpret_cast<const RimeLeversApi*>(module->get_api()) : nullptr;
+  }
+
+  bool ConfigureSchemaList() {
+    RimeConfig config{};
+    if (api_->user_config_open("default.custom", &config)) {
+      const auto schema = api_->config_get_cstring(&config, "patch/schema_list/@0/schema");
+      const bool ready = schema && std::string_view(schema) == kSchema &&
+          api_->config_list_size(&config, "patch/schema_list") == 1;
+      api_->config_close(&config);
+      if (ready) return true;
+    }
+
+    const auto levers = Levers();
+    if (!levers || !RIME_API_AVAILABLE(levers, customize_item)) return false;
+    const auto file = fs::path(personal_) / L"default.custom.yaml";
+    std::error_code error;
+    const bool exists = fs::exists(file, error);
+    if (error) return false;
+    if (exists) {
+      fs::copy_file(file, fs::path(personal_) / L"default.custom.yaml.pre-wanxiang.bak",
+                    fs::copy_options::skip_existing, error);
+      if (error) return false;
+    }
+
+    auto* settings = levers->custom_settings_init("default", "HanLin");
+    if (!settings) return false;
+    const bool loaded = levers->load_settings(settings);
+    RimeConfig list{};
+    const bool initialized = api_->config_init(&list);
+    const auto selection = std::string("- schema: ") + kSchema;
+    const bool updated = (loaded || !exists) && initialized &&
+        api_->config_load_string(&list, selection.c_str()) &&
+        levers->customize_item(settings, "schema_list", &list) &&
+        levers->save_settings(settings);
+    if (initialized) api_->config_close(&list);
+    levers->custom_settings_destroy(settings);
+    return updated;
   }
 
   bool RestoreUserDict(const fs::path& snapshot) {
-    const auto module = api_->find_module("levers");
-    if (!module || !module->get_api) return false;
-    const auto levers = reinterpret_cast<RimeLeversApi*>(module->get_api());
-    return RIME_API_AVAILABLE(levers, restore_user_dict) &&
+    const auto levers = Levers();
+    return levers && RIME_API_AVAILABLE(levers, restore_user_dict) &&
         levers->restore_user_dict(Utf8(snapshot.wstring()).c_str());
   }
 
-  // One-shot user dictionary sync for the standalone --sync-user-data mode.
-  // librime imports every *.userdb.txt under the profile's sync directory and
-  // exports the local user dictionary back, so both sides converge in one run.
-  bool SyncUserData() {
-    if (!RIME_API_AVAILABLE(api_, sync_user_data)) return false;
-    if (api_->sync_user_data() == 0) return false;
-    // The request schedules the import/export on the maintenance thread; joining
-    // keeps the one-shot mode from returning before the export is written.
-    if (RIME_API_AVAILABLE(api_, join_maintenance_thread))
-      api_->join_maintenance_thread();
-    return true;
+  fs::path ExportUserDict(const char* name) {
+    const auto levers = Levers();
+    if (!levers || !RIME_API_AVAILABLE(levers, backup_user_dict) ||
+        !levers->backup_user_dict(name)) return {};
+    char directory[32768]{};
+    api_->get_user_data_sync_dir(directory, sizeof(directory));
+    if (!directory[0]) return {};
+    // The librime path accessor uses filesystem::path::string(), which is
+    // encoded in the Windows native code page. Rime's file arguments use UTF-8.
+    return fs::path(directory) / (Wide(name) + L".userdb.txt");
+  }
+
+  bool MigrateSettings() {
+    RimeConfig current{}, previous{};
+    const bool has_current = api_->user_config_open("wanxiang.custom", &current);
+    Bool value = False;
+    const bool already_configured = has_current && api_->config_get_bool(&current, "patch/stats_enabled", &value);
+    if (has_current) api_->config_close(&current);
+    if (already_configured || !api_->user_config_open("rime_ice.custom", &previous)) return true;
+    const bool enabled = api_->config_get_bool(&previous, "patch/stats_enabled", &value) && value;
+    api_->config_close(&previous);
+    if (!enabled) return true;
+    const auto levers = Levers();
+    if (!levers) return false;
+    auto* settings = levers->custom_settings_init("wanxiang.schema", "HanLin");
+    if (!settings) return false;
+    std::error_code error;
+    const bool exists = fs::exists(fs::path(personal_) / L"wanxiang.custom.yaml", error);
+    const bool updated = !error && (levers->load_settings(settings) || !exists) &&
+        levers->customize_bool(settings, "stats_enabled", True) && levers->save_settings(settings);
+    levers->custom_settings_destroy(settings);
+    return updated;
   }
 
   void AttachWindow(HWND window, HINSTANCE image, const fs::path& directory,
@@ -287,6 +359,19 @@ class EngineHost {
     show_tray_ = enable_tray;
     SetTimer(window, kCheckAutoSync, kAutoSyncCheckInterval, nullptr);
     ReadStyle();
+    RimeConfig schema{};
+    if (api_->schema_open(kSchema, &schema)) {
+      Bool enabled = False;
+      record_stats_ = api_->config_get_bool(&schema, "stats_enabled", &enabled) && enabled;
+      api_->config_close(&schema);
+    }
+    if (record_stats_) {
+      std::ifstream history(fs::path(personal_) / L"stats.log", std::ios::binary | std::ios::ate);
+      if (history && history.tellg() > 0) {
+        history.seekg(-1, std::ios::end);
+        stats_needs_newline_ = history.get() != '\n';
+      }
+    }
     ui_.InServer() = true;
     ui_.SetUICallBack([this](size_t* select, size_t* highlight, bool* next, bool* scroll_next) {
       if (!rendered_menu_revision_) return;
@@ -585,6 +670,21 @@ class EngineHost {
     if (api_->get_commit(id, &commit)) {
       state.commit = Wide(commit.text);
       api_->free_commit(&commit);
+      if (record_stats_ && !state.commit.empty()) {
+        SYSTEMTIME date{};
+        GetLocalTime(&date);
+        char day[16]{};
+        std::snprintf(day, sizeof(day), "%04u-%02u-%02u", static_cast<unsigned>(date.wYear),
+                      static_cast<unsigned>(date.wMonth), static_cast<unsigned>(date.wDay));
+        const auto count = std::count_if(state.commit.begin(), state.commit.end(),
+            [](wchar_t ch) { return !IS_LOW_SURROGATE(ch); });
+        std::ofstream log(fs::path(personal_) / L"stats.log", std::ios::binary | std::ios::app);
+        if (log) {
+          if (stats_needs_newline_) log << '\n';
+          log << day << '\t' << count << '\n';
+          stats_needs_newline_ = false;
+        }
+      }
     }
     RIME_STRUCT(RimeContext, context);
     if (!api_->get_context(id, &context)) return state;
@@ -716,7 +816,7 @@ class EngineHost {
     status.show_mode_tip = true;
     mode_ui_.Update({}, status);
     mode_ui_.UpdateInputPosition(anchor, centered);
-    mode_ui_.ShowWithTimeout(1100);
+    mode_ui_.ShowWithTimeout(3000);
   }
 
   void ReadStyle() {
@@ -790,6 +890,8 @@ class EngineHost {
   int32_t placement_flags_ = 0;
   std::optional<RECT> mode_tip_anchor_;
   bool mode_tip_centered_ = true;
+  bool record_stats_ = false;
+  bool stats_needs_newline_ = false;
   bool frame_changed_ = false;
   bool present_scheduled_ = false;
   bool global_ascii_ = false;
@@ -875,6 +977,40 @@ bool RefreshGeneratedCache(EngineHost& engine, const std::wstring& shared,
   return true;
 }
 
+bool MigrateLocalLearning(EngineHost& engine, const fs::path& shared, const fs::path& profile) {
+  const auto marker = profile / L".hanlin-wanxiang-migrated";
+  const auto old = profile / L"rime_ice.userdb";
+  std::error_code error;
+  if (fs::exists(marker, error) || error || !fs::exists(old, error)) return !error;
+  if (!fs::is_directory(old, error) || error) return false;
+  const auto archived = profile / L".hanlin-wanxiang-legacy";
+  fs::create_directories(archived, error);
+  if (error) return false;
+  const WanxiangLexicon lexicon(shared / L"dicts" / L"zi.dict.yaml");
+  const auto source = engine.ExportUserDict("rime_ice");
+  const auto converted = archived / L"wanxiang-from-rime-ice.userdb.txt";
+  if (source.empty() || !lexicon.Convert(source, converted)) return false;
+
+  // A pre-release profile may already have a renamed LevelDB whose internal
+  // database name is still rime_ice. Export it and preserve the original before
+  // letting Rime recreate that database under the correct metadata.
+  const auto current = profile / L"wanxiang.userdb";
+  const auto parked = archived / current.filename();
+  const auto recovered = archived / L"wanxiang-from-preview.userdb.txt";
+  if (!fs::exists(parked, error) && !error && fs::exists(current, error)) {
+    const auto preview = engine.ExportUserDict(kSchema);
+    if (preview.empty() || !lexicon.Convert(preview, recovered)) return false;
+    fs::rename(current, parked, error);
+  }
+  if (error || !engine.RestoreUserDict(converted)) return false;
+  if (fs::exists(recovered, error) && !engine.RestoreUserDict(recovered)) return false;
+  if (error || engine.ExportUserDict(kSchema).empty() || !engine.MigrateSettings()) return false;
+  std::ofstream done(marker, std::ios::binary);
+  done << kSchema << '\n';
+  done.close();
+  return static_cast<bool>(done);
+}
+
 int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& shared,
               const std::wstring& personal, bool deploy, bool enable_tray) {
   if (!PrepareUserData(shared, personal, deploy)) return 1;
@@ -886,19 +1022,30 @@ int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& sh
   if (!engine.Load(directory / L"rime.dll")) return 1;
   const auto revision = ReadDataRevision(fs::path(shared) / kDataRevision);
   std::error_code error;
+  const auto profile = fs::path(personal);
+  const bool migration = fs::exists(profile / L"rime_ice.userdb", error) &&
+      !fs::exists(profile / L".hanlin-wanxiang-migrated", error);
+  if (error) return 1;
   const bool refresh = !revision.empty() &&
       (!fs::is_directory(build, error) ||
        ReadDataRevision(build / kDataRevision) != revision);
-  if (deploy || refresh) {
+  if (migration) {
+    engine.Initialize(shared, personal, true);
+    const bool migrated = engine.UpdateInstallation() && MigrateLocalLearning(engine, shared, profile);
+    engine.Finalize();
+    if (!migrated) return 1;
+  }
+  if (deploy || refresh || migration) {
     const bool updated = RefreshGeneratedCache(engine, shared, personal, revision, build, previous, deploy);
     if (!updated) {
       OutputDebugStringW(L"HanLin could not refresh the compiled Rime cache.\n");
-      if (!RecoverGeneratedCache(build, previous)) return 1;
+      if (!RecoverGeneratedCache(build, previous) || migration) return 1;
     }
     if (deploy) return updated ? 0 : 1;
   }
 
   engine.Initialize(shared, personal, false);
+  if (!engine.HasSchema()) return 1;
   return RunWindow(image, engine, directory, shared, personal, enable_tray);
 }
 
@@ -933,12 +1080,6 @@ std::string JsonEscape(std::string_view text) {
     }
   }
   return escaped;
-}
-
-bool IsUserDbExport(const std::wstring& name) {
-  constexpr std::wstring_view suffix = L".userdb.txt";
-  return name.size() >= suffix.size() &&
-         name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 struct SyncFileInfo {
@@ -976,27 +1117,37 @@ bool CollectSyncFiles(const fs::path& personal, const std::string& id,
     std::error_code kind;
     if (!entry.is_regular_file(kind)) continue;
     const auto name = entry.path().filename().wstring();
-    if (!IsUserDbExport(name)) continue;
+    if (name != L"wanxiang.userdb.txt") continue;
     files.push_back({name, entry.file_size(kind)});
   }
   return !files.empty();
 }
 
-// librime's bulk sync enumerates existing local dictionaries. On a fresh
-// profile, restore one validated snapshot to create the DB before bulk merge.
-bool RestoreMissingUserDict(EngineHost& engine, const fs::path& profile) {
+bool MergeLearningSnapshots(EngineHost& engine, const fs::path& shared, const fs::path& profile,
+                            const std::string& installation_id) {
   std::error_code error;
-  if (fs::exists(profile / L"rime_ice.userdb", error) || error) return !error;
   const fs::path root = profile / L"sync";
   if (!fs::exists(root, error)) return !error;
-  fs::path seed;
-  for (const auto& entry : fs::directory_iterator(root, error)) {
-    const auto candidate = entry.path() / L"rime_ice.userdb.txt";
-    if (fs::is_regular_file(candidate, error) && (seed.empty() || candidate < seed))
-      seed = candidate;
-    error.clear();
+  const auto owner = fs::path(Wide(installation_id));
+  std::optional<WanxiangLexicon> lexicon;
+  const auto converted = profile / L".hanlin-wanxiang-sync.userdb.txt";
+  auto entry = fs::directory_iterator(root, error);
+  for (; !error && entry != fs::directory_iterator(); entry.increment(error)) {
+    if (entry->path().filename() == owner || !entry->is_directory(error)) continue;
+    const auto wanxiang = entry->path() / L"wanxiang.userdb.txt";
+    const auto legacy = entry->path() / L"rime_ice.userdb.txt";
+    if (fs::exists(wanxiang, error)) {
+      if (!engine.RestoreUserDict(wanxiang)) return false;
+    } else if (!error && fs::exists(legacy, error)) {
+      if (!lexicon) lexicon.emplace(shared / L"dicts" / L"zi.dict.yaml");
+      const bool merged = lexicon->Convert(legacy, converted) && engine.RestoreUserDict(converted);
+      std::error_code ignored;
+      fs::remove(converted, ignored);
+      if (!merged) return false;
+    }
+    if (error) return false;
   }
-  return !error && (seed.empty() || engine.RestoreUserDict(seed));
+  return !error;
 }
 
 // Standalone user data sync: the profile is supplied explicitly, the desktop host
@@ -1024,9 +1175,14 @@ int RunSyncUserData(const fs::path& directory, const std::wstring& shared,
     // The deployment module group (core, dict, levers) registers the sync tasks;
     // the regular service initialization only loads core, dict and gears.
     engine.Initialize(shared, personal.wstring(), true);
+    const bool installed = engine.UpdateInstallation();
     installation_id = ReadInstallationId(personal);
-    const bool ready = RestoreMissingUserDict(engine, personal);
-    synced = ready && engine.SyncUserData();
+    const bool ready = installed && !installation_id.empty() &&
+        MigrateLocalLearning(engine, shared, personal) &&
+        MergeLearningSnapshots(engine, shared, personal, installation_id);
+    std::error_code inspect;
+    const bool has_db = fs::is_directory(personal / L"wanxiang.userdb", inspect);
+    synced = ready && (!has_db || !engine.ExportUserDict(kSchema).empty());
     const bool exported =
         synced && CollectSyncFiles(personal, installation_id, files, sync_root);
     engine.Finalize();

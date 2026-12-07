@@ -274,6 +274,11 @@ namespace HanLin.Tools
 
         internal static byte[] MixedDictionary(IEnumerable<string> lines)
         {
+            // Keep the same cross-syllable whitelist as gen-mixed-tokens.ps1.
+            var forceInclude = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+                "Anthropic", "Arduino", "AutoCAD", "English", "Excel", "Obsidian", "OpenAI",
+                "OpenCode", "Ubuntu", "Undertale", "VMware", "VSCode", "VisualStudio"
+            };
             var output = new List<string> {
                 "# Rime dictionary", "# encoding: utf-8", "#",
                 "# 由 src/build-support/gen-mixed-tokens.ps1 生成，请勿手工编辑。",
@@ -292,7 +297,7 @@ namespace HanLin.Tools
                 var match = MixedToken.Match(line);
                 if (!match.Success) continue;
                 var code = match.Groups[2].Value.ToLowerInvariant();
-                if ("aeiouv".IndexOf(code[0]) >= 0) continue;
+                if ("aeiouv".IndexOf(code[0]) >= 0 && !forceInclude.Contains(match.Groups[1].Value)) continue;
                 var pair = match.Groups[1].Value + "\t" + code;
                 if (seen.Add(pair)) output.Add(pair + "\t1000");
             }

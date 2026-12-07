@@ -242,6 +242,7 @@ bool TestTransport() {
         state.session == current && state.handled;
     if (!old_menu) old_menu = state.menu_revision;
   }
+  const bool separated = state.preedit == L"ni'hao" && state.caret == 6;
   const auto visible_menu = state.menu_revision;
   const auto choices = state.candidates.size();
   const bool stale = translated && old_menu && visible_menu && visible_menu != old_menu &&
@@ -269,6 +270,7 @@ bool TestTransport() {
   DestroyWindow(window);
   UnregisterClassW(kClientWindowClass, module);
   return Check(recovered, "same-window reconnect invalidates abandoned session") &
+      Check(separated, "preedit shows an apostrophe between syllables and keeps the caret at the end") &
       Check(stale && selected, "stale selection is ignored and current selection still works") &
       Check(ascii, "backend leaves ASCII keys from older clients to Windows") &
       Check(placement, "placement can clear and recover on the same session");
@@ -478,6 +480,9 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
         !(GetWindowLongPtrW(menu.window, GWL_EXSTYLE) & WS_EX_TRANSPARENT),
         "mode tip is click-through; candidates remain interactive");
     Sleep(1200);
+    passed &= Check(IsWindowVisible(tip.window), "mode icon is still visible after 1.2 seconds");
+    const auto deadline = GetTickCount64() + 2500;
+    while (IsWindowVisible(tip.window) && GetTickCount64() < deadline) Sleep(20);
     passed &= Check(!IsWindowVisible(tip.window) && IsWindowVisible(menu.window),
         "mode icon times out without hiding the candidate list");
     if (activate_window) key(VK_ESCAPE);
@@ -577,9 +582,9 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
                       key(VK_NUMPAD2) && key(VK_NUMPAD5) && key(VK_NUMPAD8) && key(VK_OEM_PERIOD) &&
                       keys_for("NIHAO1") && store->text == L"你好你好可爱，孙笑川258。你好",
                   "mixed sentence typed and submitted in TSF");
-  passed &= Check(key('C') && key('C', true) && key(VK_NUMPAD2) && key(VK_ADD) &&
-                      key(VK_NUMPAD3) && key('1') && store->text == L"你好你好可爱，孙笑川258。你好5",
-                  "cC calculator submitted in TSF");
+  passed &= Check(key('V', true) && key(VK_NUMPAD2) && key(VK_ADD) &&
+                      key(VK_NUMPAD3) && key(VK_SPACE) && store->text == L"你好你好可爱，孙笑川258。你好5",
+                  "V calculator submitted in TSF with numeric keypad operators");
   passed &= Check(store->starts == store->ends, "composition balanced after commit and cancel");
   service->Deactivate();
   document->Pop(TF_POPF_ALL);

@@ -2,7 +2,6 @@
 [CmdletBinding()]
 param(
     [string]$BuildRoot = (Join-Path $PSScriptRoot 'output'),
-    [string]$SharedDataDir,
     [string]$RimeSourceDir,
     [string]$UserDataDir,
     [string]$LegacyServerPath,
@@ -17,7 +16,6 @@ $previousUserDir = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Softw
 if (-not $UserDataDir) { $UserDataDir = $previousUserDir }
 if (-not $UserDataDir) { $UserDataDir = Join-Path $env:APPDATA 'HanLin' }
 $UserDataDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($UserDataDir)
-if (-not $RimeSourceDir) { $RimeSourceDir = $UserDataDir }
 
 function Invoke-HanLinProcess([string]$Program, [string[]]$Arguments) {
     $run = [Diagnostics.ProcessStartInfo]::new($Program)
@@ -34,10 +32,9 @@ function Invoke-HanLinProcess([string]$Program, [string[]]$Arguments) {
 
 if (-not $InstallPackage) {
     $out = Join-Path $BuildRoot ('local-install-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
-    $builder = @{ BuildRoot = $BuildRoot; RimeSourceDir = $RimeSourceDir; OutputDir = $out }
-    if ($SharedDataDir) { $builder.SharedDataDir = $SharedDataDir }
-    & (Join-Path $PSScriptRoot 'installer\build-installer.ps1') @builder
-    $version = Get-HanLinVersion (Join-Path $PSScriptRoot 'installer\HanLin.iss')
+    $manifest = Get-Content -LiteralPath (Join-Path $BuildRoot 'HanLinBuild.json') -Raw | ConvertFrom-Json
+    $version = [string]$manifest.version
+    & (Join-Path $PSScriptRoot 'installer\build-installer.ps1') -BuildRoot $BuildRoot -RimeSourceDir $RimeSourceDir -OutputDir $out -Version $version | Out-Host
     $InstallPackage = Join-Path $out "HanLin-Setup-$version.exe"
 }
 $package = Get-Item -LiteralPath $InstallPackage

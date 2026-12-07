@@ -1,0 +1,219 @@
+# HanLin-IME 2.0 定制层（基于万象拼音 Base 18.2.3）
+#
+# 这个文件只做「叠加」，不复制上游 schema 的内容。上游 wanxiang.schema.yaml
+# 升级时，只需要重新核对这里的挂载点是否还存在。
+#
+# 定制分三类：
+#   ① 自研 Lua  —— keypad_input / custom_phrase_case / short_prefix_filter /
+#                  lowercase_candidate_filter
+#   ② librime C++ 补丁 —— enable_dynamic_numeric / enable_auto_phrase /
+#                        enable_dynamic_symbols / dynamic_punctuation
+#   ③ 行为微调 —— page_size 5、alphabet 加符号、个性化权重
+
+patch:
+  # ─────────────────────────────────────────────────────────────
+  # ① 处理器链
+  #    keypad_input 必须排在最前面：它要先于 super_processor 拿到小键盘
+  #    按键，否则万象的 KP 逻辑会先吃掉。返回 2 时交给后面继续处理。
+  # ─────────────────────────────────────────────────────────────
+  engine/processors:
+    - lua_processor@*keypad_input                 # 寒淋：小键盘原义输入
+    - lua_processor@*wanxiang.super_processor
+    - lua_processor@*wanxiang.unicode_conversion*P
+    - lua_processor@*wanxiang.context_reorder*P
+    - lua_processor@*wanxiang.partial_commit
+    - lua_processor@*wanxiang.super_sequence*P
+    - lua_processor@*wanxiang.super_tips
+    - ascii_composer
+    - recognizer
+    - key_binder
+    - lua_processor@*wanxiang.key_binder
+    - speller
+    - punctuator
+    - selector
+    - navigator
+    - express_editor
+
+  # ─────────────────────────────────────────────────────────────
+  # ② 翻译器链
+  #    custom_phrase 两层放在 script_translator 之后：
+  #    custom_phrase       权重 99  —— 精确码置顶
+  #    custom_phrase_complete 权重 0.9 —— 英文补全
+  #    去掉上游的 lua_filter@*wanxiang.custom_phrase，避免与自研 translator
+  #    重复产出同一批候选。
+  # ─────────────────────────────────────────────────────────────
+  engine/translators:
+    - punct_translator
+    - script_translator
+    - lua_translator@*custom_phrase_case@custom_phrase
+    - lua_translator@*custom_phrase_case@custom_phrase_complete
+    - lua_translator@*wanxiang.version_display
+    - lua_translator@*wanxiang.shijian
+    - lua_translator@*wanxiang.unicode_conversion*T
+    - lua_translator@*wanxiang.number_conversion
+    - lua_translator@*wanxiang.super_calculator
+    - lua_translator@*wanxiang.random_tools
+    - lua_translator@*wanxiang.super_symbols
+    - reverse_lookup_translator@wanxiang_reverse
+
+  # ─────────────────────────────────────────────────────────────
+  # ③ 过滤器链（已移除繁简转换 simplifier@s2t/s2hk/s2tw，默认只出简体）
+  #    自研两个 filter 插在 simplifier 之后、uniquifier 之前：
+  #    short_prefix_filter     抑制单字母前缀补全（u -> Ubuntu）
+  #    lowercase_candidate_filter 英文大小写三态
+  # ─────────────────────────────────────────────────────────────
+  engine/filters:
+    # 繁简转换 simplifier@s2t / s2hk / s2tw 已移除：本项目只出简体，
+    # 不再提供简繁切换（对应 switches 里的 s2t / s2hk / s2tw 也会失效）。
+    - lua_filter@*wanxiang.charset_filter
+    - lua_filter@*wanxiang.super_lookup
+    - lua_filter@*wanxiang.context_reorder*F
+    - lua_filter@*wanxiang.super_comment_preedit
+    - simplifier@emoji
+    - lua_filter@*wanxiang.super_replacer
+    - lua_filter@*dedupe_filter                   # 寒淋：去重
+    - lua_filter@*short_prefix_filter             # 寒淋：抑制单字母前缀补全
+    - lua_filter@*lowercase_candidate_filter      # 寒淋：英文大小写三态
+    - lua_filter@*wanxiang.super_filter
+    - lua_filter@*wanxiang.super_sequence*F
+    - uniquifier
+
+  # ─────────────────────────────────────────────────────────────
+  # ④ 拼音字符集
+  #    在上游基础上追加 +-*/._，。 —— 这些符号要能进输入串。
+  #    刻意去掉上游的 / 和 \ ：让 / 恢复成出标点（不进输入串），
+  #    \ 也交还给 punctuator。代价是万象的 /sym 符号快打与 \ 英文触发不可用。
+  #    保留反引号 ` —— 万象的部件反查前缀。
+  # ─────────────────────────────────────────────────────────────
+  speller/alphabet: 'zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA1234567890`+-*._，。'
+  speller/initials: 'zyxwvutsrqponmlkjihgfedcbaZYXWVUTSRQPONMLKJIHGFEDCBA0123456789'
+
+  # ─────────────────────────────────────────────────────────────
+  # ⑤ 菜单
+  #    上游是 6（7890 留作声调）。寒淋用 5，配合 keypad_input 的
+  #    ni1–ni5 选词、ni6–ni9/ni0 无动作。改这里要同步改 lua 的假设。
+  # ─────────────────────────────────────────────────────────────
+  menu/page_size: 5
+
+  # ─────────────────────────────────────────────────────────────
+  # ⑥ 自定义短语
+  #    dictionary 置空 + user_dict 指向 custom_phrase.txt，
+  #    这是寒淋沿用雾凇时期的读法（148 行：94 英文 + 22 中文）。
+  #    上游 wanxiang.schema.yaml 的 custom_phrase 段是 dictionary:
+  #    custom_phrase（读 custom_phrase.dict.yaml），这里整体覆盖掉。
+  # ─────────────────────────────────────────────────────────────
+  # 精确词条直接读取 custom_phrase.txt。mixed_tokens 只供混合造句使用。
+  custom_phrase:
+    dictionary: ""
+    user_dict: custom_phrase
+    db_class: stabledb
+    enable_completion: false
+    enable_sentence: false
+    initial_quality: 99
+  custom_phrase_complete:
+    dictionary: ""
+    user_dict: custom_phrase
+    db_class: stabledb
+    enable_completion: true
+    enable_sentence: false
+    initial_quality: 0.9
+  # ─────────────────────────────────────────────────────────────
+  # ⑥b 语法模型：让上下文参与候选打分（octagram 插件）
+  #
+  # 现在挂的是 lotem/rime-octagram-data 官方中文模型（10.4 MB，字级）。
+  # 字级模型的搭配长度必须都是 2，否则查询不到任何搭配。
+  # 万象官方的 373 MB 词级模型（wanxiang-lts-zh-hans）未公开下载地址；
+  # 日后拿到后把 language 换掉、两个长度改成 6 / 2 即可。
+  # 删掉 grammar 段 + contextual_suggestions 即完全关闭。
+  # ─────────────────────────────────────────────────────────────
+  grammar:
+    language: zh-hans-t-essay-bgc
+    collocation_max_length: 2
+    collocation_min_length: 2
+  translator/contextual_suggestions: true
+
+  # ⑦ librime C++ 补丁开关
+  #    这四个是 HanLin 自行编译 librime 1.17.0 时加入的源码级功能，
+  #    上游万象没有。保留它们不依赖 schema，只要 translator 仍是
+  #    script_translator 就生效。
+  # ─────────────────────────────────────────────────────────────
+  translator/enable_dynamic_numeric: true    # 连续数字作为一个音节
+  translator/enable_auto_phrase: true        # 逐字选词自动造词
+  speller/enable_dynamic_symbols: true       # 标点作字面音节
+  translator/dynamic_punctuation: "， 。 -"
+
+  # ─────────────────────────────────────────────────────────────
+  # ⑨ 颠倒输入识别（1.4.0 原样保留）
+  #    打反了声母韵母顺序时，输入框保持原样，候选按正确音节给出。
+  #    只收 i/u/v 开头的两字母组合：这些变体既不是合法音节、也不是任何
+  #    合法输入的前缀，所以派生拼写不会污染分词器。
+  #    a/e/o 开头的 34 种没做 —— 它们本身是独立音节，ab 可切成 a+b。
+  # ─────────────────────────────────────────────────────────────
+  speller/algebra/+:
+    # 搜狗拼音纠错里的五组音节写法
+    - derive/([aeio])ng$/$1gn/
+    - derive/([aeio])ng$/$1mg/
+    - derive/iu$/iou/
+    - derive/ui$/uei/
+    - derive/un$/uen/
+    - derive/^ai/ia/
+    - derive/^bi/ib/
+    - derive/^ci/ic/
+    - derive/^di/id/
+    - derive/^ei/ie/
+    - derive/^ji/ij/
+    - derive/^li/il/
+    - derive/^mi/im/
+    - derive/^ni/in/
+    - derive/^pi/ip/
+    - derive/^qi/iq/
+    - derive/^ri/ir/
+    - derive/^si/is/
+    - derive/^ti/it/
+    - derive/^xi/ix/
+    - derive/^yi/iy/
+    - derive/^zi/iz/
+    - derive/^bu/ub/
+    - derive/^cu/uc/
+    - derive/^du/ud/
+    - derive/^fu/uf/
+    - derive/^gu/ug/
+    - derive/^hu/uh/
+    - derive/^ju/uj/
+    - derive/^ku/uk/
+    - derive/^lu/ul/
+    - derive/^mu/um/
+    - derive/^nu/un/
+    - derive/^ou/uo/
+    - derive/^pu/up/
+    - derive/^qu/uq/
+    - derive/^ru/ur/
+    - derive/^su/us/
+    - derive/^tu/ut/
+    - derive/^wu/uw/
+    - derive/^xu/ux/
+    - derive/^yu/uy/
+    - derive/^zu/uz/
+    - derive/^lv/vl/
+    - derive/^nv/vn/
+
+  # ─────────────────────────────────────────────────────────────
+  # ⑩ 候选键与快捷键（1.4.0 原样保留）
+  #    select_first/last_character 置空：不让 ; 和 ' 变成「选首/选尾」。
+  #    import_preset: null —— 不继承 default.yaml 的预设绑定。
+  # ─────────────────────────────────────────────────────────────
+  key_binder/select_first_character: ""
+  key_binder/select_last_character: ""
+  key_binder/import_preset: null
+  key_binder/bindings:
+    - {accept: "Shift+Tab", send: "Shift+Left", when: composing}
+    - {accept: Tab, send: "Shift+Right", when: composing}
+    - {accept: "Alt+Left", send: "Shift+Left", when: composing}
+    - {accept: "Alt+Right", send: "Shift+Right", when: composing}
+    # Shift+Enter 与 Enter 一致：走 commit_raw_input，上屏不含自动分隔符。
+    - {accept: "Shift+Return", send: Return, when: composing}
+    - {accept: minus, send: Page_Up, when: has_menu}
+    - {accept: equal, send: Page_Down, when: has_menu}
+    - {accept: "Control+Shift+3", toggle: ascii_punct, when: always}
+    - {accept: "Control+Shift+numbersign", toggle: ascii_punct, when: always}
+

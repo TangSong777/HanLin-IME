@@ -61,3 +61,12 @@ reference/**/.github/
 
 # Local public dictionary build inputs, kept outside Git.
 /.local-build-inputs/
+
+# Rime runtime profiles are never release inputs.
+/rime-config/**/*.userdb/
+/rime-config/**/*.userdb.*
+/rime-config/**/installation.yaml
+/rime-config/**/user.yaml
+/rime-config/**/hanlin-word-backups/
+/rime-config/**/sync/
+/rime-config/**/.hanlin-*

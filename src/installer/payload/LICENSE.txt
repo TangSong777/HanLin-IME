@@ -1,7 +1,7 @@
 ﻿寒淋输入法 HanLin-IME
 许可与第三方声明
 
-寒淋由 TangSong777 开发。安装包包含寒淋 TSF 文本服务、引擎进程、雾凇拼音词库和 HanLin 内置候选窗。
+寒淋由 TangSong777 开发。安装包包含寒淋 TSF 文本服务、引擎进程、万象全拼词库和 HanLin 内置候选窗。
 项目主页 https://github.com/TangSong777/HanLin-IME
 
 候选渲染代码基于小狼毫 Weasel 0.17.4。对应的 GNU GPL v3 许可见 licenses\Weasel.txt。
@@ -10,7 +10,11 @@
 拼音引擎基于 librime 1.17.0，许可见 licenses\librime.txt。
 上游源码 https://github.com/rime/librime
 
-雾凇拼音的词库、配置和 Lua 脚本许可见 licenses\rime-ice.txt。
-上游源码 https://github.com/iDvel/rime-ice
+万象拼音 Base 18.2.3 及词库由 amzxyz 与贡献者维护，采用 CC BY 4.0。寒淋保留全拼、调整词表和 Lua 挂载顺序，并添加自身交互配置。许可见 licenses\wanxiang-CC-BY-4.0.txt。
+上游源码 https://github.com/amzxyz/rime-wanxiang/tree/v18.2.3
+词库来源 https://github.com/amzxyz/rime-wanxiang-data
+
+随包语法模型 zh-hans-t-essay-bgc.gram 来自 lotem/rime-octagram-data，原样分发。许可见 licenses\octagram-LGPL-3.0.txt。
+上游资源 https://github.com/lotem/rime-octagram-data/blob/hans/zh-hans-t-essay-bgc.gram
 
 程序支持读取本机已有的 SSF 皮肤。皮肤及其素材的著作权归相应权利人所有。

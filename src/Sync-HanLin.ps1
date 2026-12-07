@@ -77,7 +77,9 @@ $script:Server = $Server.TrimEnd('/')
 # 同步范围：用户词频（sync/<id>/*.userdb.txt）、词库本体与资源（cn_dicts / en_dicts /
 # lua / opencc / Skin）、以及配置（*.yaml、常用语）。机器相关文件（installation.yaml、
 # user.yaml、stats.log）、LevelDB 用户库（*.userdb/）与可重建的 build/ 不上云。
-$script:SyncDirs = @('cn_dicts', 'en_dicts', 'lua', 'opencc', 'Skin', 'skins')
+$script:SyncDirs = @('cn_dicts', 'en_dicts', 'dicts', 'lua', 'opencc', 'Skin', 'skins')
+$script:Wanxiang = $false
+$script:BundledRoot = $null
 $script:SyncSkipNames = @('installation.yaml', 'user.yaml')
 $script:SyncSkipPattern = '(?i)(\.bak(-[0-9A-Za-z]+)?|\.pre-[0-9a-f-]+|~|\.tmp)$'
 $script:SyncFileLimit = 90MB
@@ -180,10 +182,14 @@ function Resolve-SharedData([string]$HostExe) {
     if (-not (Test-Path -LiteralPath $SharedData -PathType Container)) { Fail "共享数据目录不存在：$SharedData" }
     return (Resolve-Path -LiteralPath $SharedData).Path
   }
-  $sibling = Join-Path (Split-Path -Parent $HostExe) 'data'
-  if (Test-Path -LiteralPath (Join-Path $sibling 'build')) { return (Resolve-Path -LiteralPath $sibling).Path }
-  $installed = Join-Path $env:ProgramFiles 'HanLin\data'
-  if (Test-Path -LiteralPath (Join-Path $installed 'build')) { return $installed }
+  foreach ($base in (Split-Path -Parent $HostExe), (Join-Path $env:ProgramFiles 'HanLin')) {
+    foreach ($name in 'RuntimeData', 'data') {
+      $path = Join-Path $base $name
+      if (Test-Path -LiteralPath (Join-Path $path 'default.yaml') -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $path).Path
+      }
+    }
+  }
   Fail '找不到共享数据目录（含 build/），请用 -SharedData 指定。'
 }
 
@@ -315,7 +321,7 @@ function Assert-RelativeSyncPath([string]$Relative) {
   $reserved = '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'
   $allowed = $false
   if ($parts.Count -eq 1) {
-    $allowed = ($Relative -match '\.(yaml|yml)$' -or $Relative -in 'custom_phrase.txt','sogou_phrases.txt')
+    $allowed = ($Relative -match '^[A-Za-z0-9_.@+-]+\.(yaml|yml|gram)$' -or $Relative -in 'custom_phrase.txt','sogou_phrases.txt')
   } elseif ($parts.Count -ge 2 -and $parts.Count -le 8 -and $parts[0] -in $script:SyncDirs) {
     $allowed = ($Relative -match '^(?:[A-Za-z0-9_.@+-]+/)+[A-Za-z0-9_.@+-]+$')
   } elseif ($parts.Count -eq 3) {
@@ -328,6 +334,10 @@ function Assert-RelativeSyncPath([string]$Relative) {
     if ($part -match $reserved) { Fail "非法同步路径（Windows 保留名）：$Relative" }
     if ($part -match '[<>|"?*\x00-\x1f]' -or $part -match '\.$' -or $part -match ' $') { Fail "非法同步路径（尾部点或空格）：$Relative" }
   }
+}
+
+function Test-LegacySchemeFile([string]$Relative) {
+  $Relative -match '^(?:(?:rime_ice|melt_eng|radical_pinyin|numeric|symbols_v|symbols_caps_v)[._]|(?:cn_dicts|en_dicts)/|lua/lunar\.db$|sogou_phrases\.txt$)'
 }
 
 function Assert-RegularPath([string]$Path) {
@@ -422,19 +432,25 @@ function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmp
   $root = (Resolve-Path -LiteralPath $UserData).Path
   if (-not $WordsOnly) {
   # 配置：顶层 *.yaml（含 *.custom.yaml、schema、dict.yaml）与常用语。
-  foreach ($pattern in @('*.yaml', '*.yml', 'custom_phrase.txt', 'sogou_phrases.txt')) {
+  foreach ($pattern in @('*.yaml', '*.yml', '*.gram', 'custom_phrase.txt', 'sogou_phrases.txt')) {
     foreach ($item in Get-ChildItem -LiteralPath $root -Filter $pattern -File) {
+      if ($script:Wanxiang -and (Test-LegacySchemeFile $item.Name)) { continue }
       $entry = New-SyncEntry $item.Name $item.FullName
+      if ($entry -and $script:Wanxiang -and $item.Extension -ieq '.gram' -and
+          (Find-BundledSyncFile $script:BundledRoot $entry.Path $entry.Sha256 $entry.Size)) { continue }
       if ($entry) { $files += $entry }
     }
   }
   # 词库本体与资源：cn_dicts / en_dicts / lua / opencc / Skin / skins。
   foreach ($dir in $script:SyncDirs) {
+    if ($script:Wanxiang -and $dir -in 'cn_dicts', 'en_dicts') { continue }
     $path = Join-Path $root $dir
     if (-not (Test-Path -LiteralPath $path -PathType Container)) { continue }
     foreach ($item in Get-ResourceFiles $path) {
       $relative = [IO.Path]::GetRelativePath($root, $item.FullName).Replace([char]92, [char]47)
       $entry = New-SyncEntry $relative $item.FullName
+      if ($entry -and $script:Wanxiang -and $dir -ieq 'dicts' -and
+          (Find-BundledSyncFile $script:BundledRoot $entry.Path $entry.Sha256 $entry.Size)) { continue }
       if ($entry) { $files += $entry }
     }
   }
@@ -447,6 +463,7 @@ function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmp
       if ($source.Name -notmatch '^[a-zA-Z0-9_-]{8,64}$') { continue }
       Assert-RegularPath $source.FullName
       foreach ($item in Get-ChildItem -LiteralPath $source.FullName -Filter '*.userdb.txt' -File) {
+        if ($script:Wanxiang -and $item.Name -ne 'wanxiang.userdb.txt') { continue }
         $entry = New-SyncEntry ("sync/" + $source.Name + "/" + $item.Name) $item.FullName
         if ($entry) { $files += $entry }
       }
@@ -718,6 +735,9 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
     $before = @{}
     $changed = [Collections.Generic.List[object]]::new()
     $pending = ($state.PSObject.Properties['pendingMerge'] -and $state.pendingMerge)
+    $legacyConfiguration = $script:Wanxiang -and
+        @($commit.files | Where-Object { $_.path -match '^rime_ice\.' }).Count -gt 0 -and
+        @($commit.files | Where-Object { $_.path -match '^wanxiang\.' }).Count -eq 0
     $applyEntries = @($commit.files | Where-Object { $ApplyConfig -or $_.path -like 'sync/*/*.userdb.txt' })
     foreach ($entry in $applyEntries) {
       $rel = [string]$entry.path
@@ -726,6 +746,11 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
           [int64]$entry.size -lt 0 -or [int64]$entry.size -gt $script:SyncFileLimit) {
         Fail '服务端返回了无效的词库文件清单。'
       }
+      if ($script:Wanxiang -and ((Test-LegacySchemeFile $rel) -or
+          ($rel -like 'sync/*/*.userdb.txt' -and $rel -notmatch '/(?:wanxiang|rime_ice)\.userdb\.txt$'))) { continue }
+      if ($legacyConfiguration -and $rel -notlike 'sync/*' -and
+          ($rel -in 'default.yaml','default.custom.yaml','mixed_tokens.dict.yaml' -or
+           $rel -like 'lua/*' -or $rel -like 'opencc/*')) { continue }
       if ($rel -like "sync/$installId/*") { continue }
       $path = $rel -replace '/', '\'
       $destination = Join-Path $profile $path
@@ -916,6 +941,10 @@ try {
       $guard = [IO.File]::Open((Join-Path $UserData '.hanlin-sync-operation.lock'),
         [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
     } catch [IO.IOException] { Fail '这份用户词库正在被输入法或同步操作使用。退出使用该资料的后端后再试。' }
+  }
+  if ($Action -in 'push','pull','restore','sync') {
+    $script:BundledRoot = Resolve-SharedData (Resolve-HostPath)
+    $script:Wanxiang = Test-Path -LiteralPath (Join-Path $script:BundledRoot 'wanxiang.schema.yaml') -PathType Leaf
   }
   switch ($Action) {
     'pair' { Invoke-Pair }

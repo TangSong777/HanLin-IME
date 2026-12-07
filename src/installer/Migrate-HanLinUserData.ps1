@@ -40,9 +40,11 @@ if (Test-Path -LiteralPath $target) { throw "目标已存在，请指定一个�
 
 $entries = @(Get-ChildItem -LiteralPath $sourceDir.FullName -Force | Where-Object {
     if ($_.PSIsContainer) {
-        $_.Name -in 'cn_dicts','en_dicts','lua','opencc' -or $_.Name.EndsWith('.userdb', [StringComparison]::OrdinalIgnoreCase)
+        $_.Name -in 'cn_dicts','en_dicts','dicts','lua','opencc','Skin','skins','hanlin-word-backups','sync' -or
+            $_.Name.EndsWith('.userdb', [StringComparison]::OrdinalIgnoreCase)
     } else {
-        $_.Name -ne 'installation.yaml' -and $_.Name -match '\.(?:ya?ml|txt|lua|json|gram|ocd2|userdb|userdb\.kct)$'
+        $_.Name -ne 'installation.yaml' -and ($_.Name -in 'stats.log','.hanlin-auto-sync-off' -or
+            $_.Name -match '^[^.].*\.(?:ya?ml|txt|lua|json|gram|ocd2|userdb|userdb\.kct)$')
     }
 })
 if (-not $entries) { throw "来源目录没有可迁移的配置或词库。$Source" }
@@ -90,7 +92,7 @@ try {
     $start = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
-    foreach ($argument in '--deploy', '--user-data', $staging) { $start.ArgumentList.Add($argument) }
+    foreach ($argument in '--deploy-sync-profile', $staging) { $start.ArgumentList.Add($argument) }
     $deploy = [Diagnostics.Process]::Start($start)
     try {
         $deploy.WaitForExit()

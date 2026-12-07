@@ -2,7 +2,7 @@
 
 > 本文件由 `src/build-support/gen-word-table.ps1` 从实际词条文件生成，**请勿手工编辑**。
 >
-> 生成时间：2026-11-20 23:10
+> 生成时间：2026-12-07 16:27
 
 ## 概览
 
@@ -10,10 +10,10 @@
 
 | 类别 | 数量 | 输入方式 | 参与造句 |
 |---|---:|---|---|
-| 英文白名单 | 92 个词 / 94 个编码 | 小写编码 | 76 个编码 |
-| 中文短码 | 22 | 单/双字母 | — |
+| 英文白名单 | 92 个词 / 94 个编码 | 小写编码 | 89 个编码 |
+| 中文短码 | 1 | 单/双字母 | — |
 | 动态数字 | 引擎识别 | 小键盘数字 | ✅ |
-| **合计自维护词条** | 116 | — | — |
+| **合计自维护词条** | 95 | — | — |
 
 ## 英文白名单（92 个词 / 94 个编码）
 
@@ -24,7 +24,7 @@
 | 1 | Bug | `bug` | 其他 | ✅ |
 | 2 | CommandCode | `commandcode` | 其他 | ✅ |
 | 3 | Transformer | `transformer` | 其他 | ✅ |
-| 4 | Anthropic | `anthropic` | AI/模型 | — |
+| 4 | Anthropic | `anthropic` | AI/模型 | ✅ |
 | 5 | ChatGPT | `chatgpt` | AI/模型 | ✅ |
 | 6 | Claude | `claude` | AI/模型 | ✅ |
 | 7 | Codex | `codex` | AI/模型 | ✅ |
@@ -33,8 +33,8 @@
 | 10 | Gemini | `gemini` | AI/模型 | ✅ |
 | 11 | Grok | `grok` | AI/模型 | ✅ |
 | 12 | Kimi | `kimi` | AI/模型 | ✅ |
-| 13 | OpenAI | `openai` | AI/模型 | — |
-| 14 | OpenCode | `opencode` | AI/模型 | — |
+| 13 | OpenAI | `openai` | AI/模型 | ✅ |
+| 14 | OpenCode | `opencode` | AI/模型 | ✅ |
 | 15 | prompt | `prompt` | AI/模型 | ✅ |
 | 16 | Qwen | `qwen` | AI/模型 | ✅ |
 | 17 | AMD | `amd` | 厂商/平台 | — |
@@ -49,16 +49,16 @@
 | 26 | MicroSoft | `microsoft` | 厂商/平台 | ✅ |
 | 27 | NVIDIA | `nvidia` | 厂商/平台 | ✅ |
 | 28 | PowerShell | `powershell` | 厂商/平台 | ✅ |
-| 29 | Ubuntu | `ubuntu` | 厂商/平台 | — |
+| 29 | Ubuntu | `ubuntu` | 厂商/平台 | ✅ |
 | 30 | Vim | `vim` | 厂商/平台 | — |
-| 31 | VMware | `vmware` | 厂商/平台 | — |
+| 31 | VMware | `vmware` | 厂商/平台 | ✅ |
 | 32 | VPN | `vpn` | 厂商/平台 | — |
-| 33 | VSCode | `vscode` | 厂商/平台 | — |
+| 33 | VSCode | `vscode` | 厂商/平台 | ✅ |
 | 34 | Windows | `windows` | 厂商/平台 | ✅ |
 | 35 | WinScp | `winscp` | 厂商/平台 | ✅ |
 | 36 | Chinese | `chinese` | 语言/格式 | ✅ |
 | 37 | CPU | `cpu` | 语言/格式 | ✅ |
-| 38 | English | `english` | 语言/格式 | — |
+| 38 | English | `english` | 语言/格式 | ✅ |
 | 39 | GPU | `gpu` | 语言/格式 | ✅ |
 | 40 | HDMI | `hdmi` | 语言/格式 | ✅ |
 | 41 | Java | `java` | 语言/格式 | ✅ |
@@ -70,13 +70,13 @@
 | 47 | Rust | `rust` | 语言/格式 | ✅ |
 | 48 | SATA | `sata` | 语言/格式 | ✅ |
 | 49 | SSD | `ssd` | 语言/格式 | ✅ |
-| 50 | Arduino | `arduino` | 软件/游戏 | — |
-| 51 | AutoCAD | `autocad` | 软件/游戏 | — |
+| 50 | Arduino | `arduino` | 软件/游戏 | ✅ |
+| 51 | AutoCAD | `autocad` | 软件/游戏 | ✅ |
 | 52 | Blender | `blender` | 软件/游戏 | ✅ |
 | 53 | CDDA | `cdda` | 软件/游戏 | ✅ |
 | 54 | Chrome | `chrome` | 软件/游戏 | ✅ |
 | 55 | Clash | `clash` | 软件/游戏 | ✅ |
-| 56 | Excel | `excel` | 软件/游戏 | — |
+| 56 | Excel | `excel` | 软件/游戏 | ✅ |
 | 57 | Flash | `flash` | 软件/游戏 | ✅ |
 | 58 | Geek | `geek` | 软件/游戏 | ✅ |
 | 59 | Keil | `keil` | 软件/游戏 | ✅ |
@@ -85,7 +85,7 @@
 | 62 | Multisim | `multisim` | 软件/游戏 | ✅ |
 | 63 | Notion | `notion` | 软件/游戏 | ✅ |
 | 64 | OBS | `obs` | 软件/游戏 | — |
-| 65 | Obsidian | `obsidian` | 软件/游戏 | — |
+| 65 | Obsidian | `obsidian` | 软件/游戏 | ✅ |
 | 66 | PlatformIO | `platformio` | 软件/游戏 | ✅ |
 | 67 | PowerPoint | `powerpoint` | 软件/游戏 | ✅ |
 | 68 | PyCharm | `pycharm` | 软件/游戏 | ✅ |
@@ -93,8 +93,8 @@
 | 70 | Steam | `steam` | 软件/游戏 | ✅ |
 | 71 | STM32CubeIDE | `stmcubeide`、`stm32cubeide` | 软件/游戏 | ✅ |
 | 72 | STM32CubeMX | `stmcubemx`、`stm32cubemx` | 软件/游戏 | ✅ |
-| 73 | Undertale | `undertale` | 软件/游戏 | — |
-| 74 | VisualStudio | `visualstudio` | 软件/游戏 | — |
+| 73 | Undertale | `undertale` | 软件/游戏 | ✅ |
+| 74 | VisualStudio | `visualstudio` | 软件/游戏 | ✅ |
 | 75 | Word | `word` | 软件/游戏 | ✅ |
 | 76 | XMind | `xmind` | 软件/游戏 | ✅ |
 | 77 | blogs | `blogs` | 工具/其他 | ✅ |
@@ -124,28 +124,13 @@
 | 2 | STM32 | `stm32` | 100000 |
 | 3 | 示例词条 | `yanghanlin` | 100000 |
 
-## 中文短码（22 条 / 16 个编码）
+## 中文短码（1 条 / 1 个编码）
 
 同一编码下按候选顺序排列（第一条优先级最高）。
 
 | # | 编码 | 词条（按候选顺序） | 说明 |
 |---:|---|---|---|
-| 1 | `hm` | 「噷」 | 语气词 |
-| 2 | `m` | 「呣」 「呒」 | 语气词 |
-| 3 | `u` | 「有」 「又」 「由」 | 高频单字，u+数字 可调序 |
-| 4 | `i` | 「一」 「以」 「已」 「亦」 | 高频单字，i+数字 可调序 |
-| 5 | `ig` | 「一个」 | 常用简拼 |
-| 6 | `ug` | 「有个」 | 常用简拼 |
-| 7 | `sig` | 「是一个」 | 常用简拼 |
-| 8 | `uig` | 「有一个」 | 常用简拼 |
-| 9 | `uyig` | 「有一个」 | 常用简拼 |
-| 10 | `uyige` | 「有一个」 | 常用简拼 |
-| 11 | `umu` | 「有没有」 | 常用简拼 |
-| 12 | `umeiu` | 「有没有」 | 常用简拼 |
-| 13 | `uu` | 「又有」 | 常用简拼 |
-| 14 | `uuu` | 「又又又」 | 常用简拼 |
-| 15 | `uuuu` | 「又双叒叕」 | 网络梗「又双叒叕」 |
-| 16 | `yanghanlin` | 「示例词条」 | 常用简拼 |
+| 1 | `sunxiaochuan` | 「孙笑川」 | 常用简拼 |
 
 ## 使用规则
 

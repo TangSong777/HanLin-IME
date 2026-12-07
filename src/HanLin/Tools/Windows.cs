@@ -332,7 +332,7 @@ namespace HanLin.Tools
             var generalActions = Theme.Layout(2, 0);
             generalActions.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 152);
             generalActions.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
-            Add(generalActions, 0, "编辑输入方案…", () => Edit(host, "rime_ice.custom.yaml"));
+            Add(generalActions, 0, "编辑输入方案…", () => Edit(host, HostActions.SchemaPatch));
             general.Controls.Add(generalActions, 0, 2);
             general.Controls.Add(Theme.Label("保存文件后，在「词库管理」中执行「一键部署」。", Theme.Small, Theme.Muted), 0, 3);
 

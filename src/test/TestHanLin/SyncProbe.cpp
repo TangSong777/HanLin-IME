@@ -28,6 +28,7 @@ struct Options {
   fs::path shared;
   fs::path profile;
   fs::path report;
+  std::string schema = "wanxiang";
   std::vector<std::string> learn;
   bool deploy = false;
   bool sync = false;
@@ -78,6 +79,8 @@ bool Parse(int argc, wchar_t** argv, Options& options) {
       options.profile = fs::path(argv[++index]);
     } else if (key == L"--report") {
       options.report = fs::path(argv[++index]);
+    } else if (key == L"--schema") {
+      options.schema = Utf8(argv[++index]);
     } else if (key == L"--learn") {
       options.learn.push_back(Utf8(argv[++index]));
     } else {
@@ -175,8 +178,8 @@ int wmain(int argc, wchar_t** argv) {
     const RimeSessionId session = api->create_session();
     if (!session) {
       errors.push_back("create_session failed");
-    } else if (!api->select_schema(session, "rime_ice")) {
-      errors.push_back("select_schema rime_ice failed");
+    } else if (!api->select_schema(session, options.schema.c_str())) {
+      errors.push_back("select_schema " + options.schema + " failed");
     } else {
       for (const auto& input : options.learn) {
         if (!api->set_input(session, input.c_str())) {

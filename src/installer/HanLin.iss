@@ -1,6 +1,8 @@
 #define HanLinProduct "IME"
 #define MyAppName "寒淋输入法"
-#define MyAppVersion "1.4.0"
+#ifndef MyAppVersion
+#define MyAppVersion "2.0.0"
+#endif
 #define MyAppVersionQuad MyAppVersion + ".0"
 #define MyAppPublisher "TangSong777"
 #define MyAppURL "https://github.com/TangSong777/HanLin-IME"
@@ -10,6 +12,11 @@
 #ifndef PayloadDir
   #error Use build-installer.ps1 to prepare PayloadDir.
 #endif
+
+#define Tip64Hash GetSHA256OfFile(PayloadDir + "\x64\HanLinTip.dll")
+#define Tip86Hash GetSHA256OfFile(PayloadDir + "\x86\HanLinTip.dll")
+#define Tip64Name "HanLinTip-" + MyAppVersion + "-" + Copy(Tip64Hash, 1, 12) + ".dll"
+#define Tip86Name "HanLinTip-" + MyAppVersion + "-" + Copy(Tip86Hash, 1, 12) + ".dll"
 
 #include "Brand\HanLinWizard.iss"
 
@@ -39,8 +46,8 @@ Source: "{#PayloadDir}\HanLinTools.exe.config"; DestDir: "{app}"; Flags: ignorev
 Source: "{#PayloadDir}\Sync-HanLin.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\rime.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\Migrate-HanLinUserData.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\x64\HanLinTip.dll"; DestDir: "{app}\x64"; Flags: ignoreversion regserver 64bit
-Source: "{#PayloadDir}\x86\HanLinTip.dll"; DestDir: "{app}\x86"; Flags: ignoreversion regserver 32bit
+Source: "{#PayloadDir}\x64\HanLinTip.dll"; DestDir: "{app}\x64"; DestName: "{#Tip64Name}"; Flags: onlyifdoesntexist regserver 64bit uninsrestartdelete
+Source: "{#PayloadDir}\x86\HanLinTip.dll"; DestDir: "{app}\x86"; DestName: "{#Tip86Name}"; Flags: onlyifdoesntexist regserver 32bit uninsrestartdelete
 Source: "{#PayloadDir}\data\*"; DestDir: "{app}\RuntimeData"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
@@ -85,11 +92,19 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): string;
 var
-  AppDir, ExistingHost: string;
+  AppDir, ExistingHost, Tip64, Tip86: string;
   ResultCode: Integer;
 begin
   Result := '';
   AppDir := WizardDirValue;
+  Tip64 := AddBackslash(AppDir) + 'x64\{#Tip64Name}';
+  Tip86 := AddBackslash(AppDir) + 'x86\{#Tip86Name}';
+  if (FileExists(Tip64) and (CompareText(GetSHA256OfFile(Tip64), '{#Tip64Hash}') <> 0)) or
+     (FileExists(Tip86) and (CompareText(GetSHA256OfFile(Tip86), '{#Tip86Hash}') <> 0)) then
+  begin
+    Result := '已安装的寒淋输入组件摘要异常。';
+    exit;
+  end;
   ExistingHost := AddBackslash(AppDir) + 'HanLinHost.exe';
   if FileExists(ExistingHost) then
   begin
@@ -98,4 +113,18 @@ begin
                 ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
       Result := '寒淋后端尚未退出。请关闭后重试。';
   end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ClassKey, Registered, Tip64, Tip86: string;
+begin
+  if CurStep <> ssPostInstall then exit;
+  ClassKey := 'Software\Classes\CLSID\{0857A4AE-7B77-47F3-98EC-FC98F5980111}\InprocServer32';
+  Tip64 := ExpandConstant('{app}\x64\{#Tip64Name}');
+  Tip86 := ExpandConstant('{app}\x86\{#Tip86Name}');
+  if not RegQueryStringValue(HKLM64, ClassKey, '', Registered) or (CompareText(Registered, Tip64) <> 0) then
+    RegisterServer(True, Tip64, False);
+  if not RegQueryStringValue(HKLM32, ClassKey, '', Registered) or (CompareText(Registered, Tip86) <> 0) then
+    RegisterServer(False, Tip86, False);
 end;

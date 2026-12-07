@@ -1,0 +1,91 @@
+# Rime dictionary
+# encoding: utf-8
+# 
+# rime配置的部署位置：
+# ~/.local/share/fcitx5/rime 或者 ~/.config/ibus/rime  (Linux)
+# ~/Library/Rime  (Mac OS)
+# %APPDATA%\Rime  (Windows)
+# 
+#
+
+---
+name: wanxiang
+version: "LTS"
+sort: by_weight  #字典初始排序，可選original或by_weight
+use_preset_vocabulary: false
+import_tables:
+  - dicts/zi            #必要|字表，包含了所有带拼音的汉字
+  - dicts/jichu         #必要|基础词库，构成基本单元的词条
+  - dicts/cuoyin        #必要|错音错字，支持错音和错字输入的兼容，同时供超级注释lua使用会在输入错误音节打出的时候给予提示
+  - dicts/duoyin        #必要|兼容词库，是基础词库的扩充，收录了多场景多种读音的词组
+  - dicts/diming        #必要|地名
+  - dicts/mingren       #必要|名人
+  - dicts/yiren         #艺人
+  - mixed_tokens        # 寒淋自研：英文白名单 + 型号（custom_phrase.txt 生成）
+  #- dicts/yixue         #医学
+  #- dicts/huaxue        #化学
+  #- dicts/yaopin        #药品
+  #- dicts/wuzhong       #物种多样性
+  #- dicts/taifeng       #最新台风表
+  #- dicts/fangyan       #收集全国方言
+  #- dicts/shici         #更多诗词，基础词库已经收纳小学到高中及网络传唱诗词
+  # 更多词库获取：https://github.com/amzxyz/rime-wanxiang-data/releases/tag/dict-nightly
+...
+
+# 补回已有精确词条的整句造词读音。
+孙笑川	sūn xiào chuān	100000
+
+# 大写字母：可在拼音方案下直接输入大写字母，大写字母参与造句。
+# 示例：输入 zuogeDNAjiance 得到 做个DNA检测
+A	A
+B	B
+C	C
+D	D
+E	E
+F	F
+G	G
+H	H
+I	I
+J	J
+K	K
+L	L
+M	M
+N	N
+O	O
+P	P
+Q	Q
+R	R
+S	S
+T	T
+U	U
+V	V
+W	W
+X	X
+Y	Y
+Z	Z
+
+# 数字注音：让数字成为合法音节，可参与造词
+0	ling
+1	yi
+1	yao
+2	er
+3	san
+4	si
+5	wu
+6	liu
+7	qi
+8	ba
+9	jiu
+
+# 示例：输入 sanDdayin 得到 3D打印
+M1	M1
+M2	M2
+M3	M3
+M4	M4
+3G	3G
+4G	4G
+5G	5G
+2D	2D
+3D	3D
+4D	4D
+3D打印	3D打印
