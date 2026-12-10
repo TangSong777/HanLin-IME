@@ -29,7 +29,7 @@ snapshot ──► master ──► tag + Release
 | 改版本号 / 打 tag / 发 Release / 重建安装包 | ❌ 仅在「更新版本」时 |
 
 - 日常改动（加词、修 bug、改文档、调参数）：**改本地 → 部署验证 → 记账 → 提交推送 snapshot**。
-- 项目始终只维护**一个稳定版本**（当前 `1.0.0`）。
+- 当前稳定版本以 GitHub Releases 的 Latest 为准。
 - 用户只是提了个修改建议时，改完、验证完、记账、提交 snapshot、报告即可 —— **不要动 master，不要 bump 版本**。
 
 只有这几类指令才动 master / 版本 / Release：「更新版本」「发版」「回滚」。
@@ -68,13 +68,11 @@ snapshot ──► master ──► tag + Release
    - `git log --oneline <上一个标签>..HEAD`、`git status --porcelain`、`git diff --stat`
    - 两相对照，确保**没有一条改动被漏掉**（尤其是不在账本里的历史提交）
 2. **写日志**：按下面的模板补进 `CHANGELOG.md`，逐条核对账本条目都进了发布说明。
-3. **改版本号**（两处，必须一致）：
-   - `src/installer/HanLin.iss` → `MyAppVersion`、`MyAppVersionQuad`
-   - `src/installer/build-installer.ps1` → `$PackageVersion`
+3. **改版本号**：`src/installer/HanLin.iss` 中的 `MyAppVersion` 是版本来源。宿主、TSF、安装器和四段式文件版本均从这里取得版本号。
 4. **清空账本**：把 `PENDING-CHANGES.md` 复原成只有标题与使用说明，并更新「当前稳定版本」。
 5. **提交并推送 snapshot**：`git add -A` + commit（消息写「发布 x.y.z」）+ `git push`。
    **此时还不能打 tag** —— 先证明这个提交能打出包。
-6. **打包**：`pwsh -File src\installer\build-installer.ps1`，核对 exe 版本资源与载荷哈希。
+6. **打包**：先用 `src/build-hanlin.ps1 -EngineDll <引擎> -OutputRoot <独立构建目录>`，再用 `src/installer/build-installer.ps1 -BuildRoot <独立构建目录> -OutputDir <独立发布目录>`。核对 EXE 版本资源与载荷哈希。
 7. **合并 master**：`git checkout master` + `git merge --ff-only snapshot` + `git push`。
    合并失败说明 master 被污染，先停下来查原因，**不要**改用普通 merge 掩盖。
 8. **核对两分支一致**：`git rev-parse master` 必须等于 `git rev-parse snapshot`。
@@ -127,9 +125,9 @@ bump 版本与打包验证都在合并之前。若打包失败，snapshot 上最
 |---|---|---|
 | 账本已清空 | 读 `PENDING-CHANGES.md` | 只剩标题与说明，版本号已更新 |
 | 账本无遗漏 | 每条都已进 CHANGELOG | 一一对应 |
-| 版本号两处一致 | 读 `.iss` 与 `build-installer.ps1` | 相同 |
+| 版本号一致 | 读 `.iss`、构建清单和文件版本 | 相同 |
 | exe 版本资源 | `(Get-Item $exe).VersionInfo` | FileVersion `x.y.z.0`、ProductVersion `x.y.z` |
-| 载荷是最新数据 | 查 `src/installer/payload/rime-data` | 配置/词库/Lua 与 `D:\RimeUser` 哈希一致 |
+| 载荷是最新公开数据 | 对照 `rime-config`、暂存载荷和编译清单 | 万象公开配置、词库和 Lua 齐全，用户数据留在本机 |
 | 资产哈希 | 下载回来重算 vs `SHA256SUMS.txt` | 一致 |
 | **两分支一致** | `git rev-parse master` vs `git rev-parse snapshot` | 相同（合并后） |
 | 标签指向真实提交 | `git ls-remote --tags origin` | 每个版本各自的 SHA，不是同一个 |
@@ -156,8 +154,8 @@ bump 版本与打包验证都在合并之前。若打包失败，snapshot 上最
 | 仓库 | `TangSong777/HanLin-IME` |
 | 工作分支 | `snapshot`（默认工作分支，日常提交推送） |
 | 稳定分支 | `master`（只做 fast-forward 合并，默认分支） |
-| 本地仓库 | `D:\Rime`（同时是小狼毫安装目录） |
-| 实时配置 | `D:\RimeUser` |
+| 本机源码工作区 | `D:\桌面\HanLin-src\HanLin-IME` |
+| 随包方案与词库 | `rime-config/` |
 | 安装器 | `src\installer\HanLin.iss` + `build-installer.ps1` |
 | 产物 | `src\installer\output\HanLin-Setup-<版本>.exe` |
 | 词表文档 | `docs/CUSTOM-WORDS.md`（脚本生成） |
@@ -182,7 +180,7 @@ bump 版本与打包验证都在合并之前。若打包失败，snapshot 上最
 | 项 | 值 |
 |---|---|
 | 仓库 | `TangSong777/HanLin-ToDo` |
-| 本地仓库 | `D:\WorkSpace\HanLin-ToDo` |
+| 本地仓库 | `D:\桌面\HanLin-src\HanLin-ToDo` |
 | 工作分支 | `snapshot` |
 | 稳定分支 | `main`（不是 `master`） |
 | 版本号来源 | `src/HanLin.ToDo/HanLin.ToDo.csproj` 的 `<Version>`（当前没有，需加） |

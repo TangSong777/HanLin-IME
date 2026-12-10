@@ -2,29 +2,29 @@
 
 <img src="docs/icon.png" width="72" height="72" alt="寒淋输入法图标">
 
-寒淋输入法是 Windows 10 / 11 x64 上的本地全拼输入法。2.0.0 以万象拼音 Base 18.2.3 为方案和词库基础，使用 librime 1.17.0 处理拼写、候选和学词，窗体、托盘菜单、设置和词库管理由寒淋提供。安装后可离线打字，换机时可选用自建云同步。
+寒淋输入法是 Windows 10 / 11 x64 上的本地全拼输入法。以万象拼音 Base 18.2.3 为方案和词库基础，使用 librime 1.17.0 处理拼写、候选和学词，窗体、托盘菜单、设置和词库管理由寒淋提供。安装后可离线打字，换机时可选用自建云同步。
 
-**[下载 2.0.0 安装包](https://github.com/TangSong777/HanLin-IME/releases/download/2.0.0/HanLin-Setup-2.0.0.exe)** · [所有版本与校验文件](https://github.com/TangSong777/HanLin-IME/releases) · [更新日志](CHANGELOG.md)
+**[下载 2.1.0 安装包](https://github.com/TangSong777/HanLin-IME/releases/download/2.1.0/HanLin-Setup-2.1.0.exe)** · [所有版本与校验文件](https://github.com/TangSong777/HanLin-IME/releases) · [更新日志](CHANGELOG.md)
 
 ## 安装和升级
 
 ### 第一次安装
 
-1. 从 Release 下载 `HanLin-Setup-2.0.0.exe`，运行后确认 Windows 的管理员提示。
+1. 从 Release 下载 `HanLin-Setup-2.1.0.exe`，运行后确认 Windows 的管理员提示。
 2. 安装完成后按 `Win+空格`，选择「寒淋输入法」。
-3. 在记事本输入 `nihaowoshi`。拼音栏显示 `ni'hao'wo'shi`，按空格提交首选。短按 `Shift` 可在寒淋的中文和英文模式间切换。
+3. 在记事本输入 `nihaowoshi`。拼音栏显示 `ni'hao'wo'shi`，按空格提交首选。在有文本输入框的地方短按 `Shift` 可在寒淋的中文和英文模式间切换；桌面、按钮、列表等没有输入框的位置短按 `Shift` 不会切换，按键照常交给系统。
 
 安装包自带一套寒淋全拼和部件反查所需的字表、词表与字级语法模型。安装包面向 x64 Windows，包含供 32 位和 64 位应用分别加载的 TSF 组件。
 
 安装包的校验值见同一个 Release 中的 `SHA256SUMS.txt`。在下载目录运行以下命令，将输出与文件中的 SHA-256 比对。
 
 ```powershell
-Get-FileHash .\HanLin-Setup-2.0.0.exe -Algorithm SHA256
+Get-FileHash .\HanLin-Setup-2.1.0.exe -Algorithm SHA256
 ```
 
-### 从寒淋 1.x 升级
+### 覆盖升级
 
-直接运行 2.0.0 安装包覆盖原程序。安装器给新版 TSF 组件使用独立文件名，已打开的应用可以继续持有原组件。如果某个应用还在用旧版输入法，重开该应用即可。用户目录可从托盘菜单的「打开数据文件夹」查看，默认是 `%APPDATA%\HanLin`。
+直接运行 2.1.0 安装包覆盖原程序。安装器给新版 TSF 组件使用独立文件名，已打开的应用可以继续持有原组件。如果某个应用还在用旧版输入法，重开该应用即可。用户目录可从托盘菜单的「打开数据文件夹」查看，默认是 `%APPDATA%\HanLin`。
 
 | 原有内容 | 升级后 |
 | --- | --- |
@@ -40,13 +40,14 @@ Get-FileHash .\HanLin-Setup-2.0.0.exe -Algorithm SHA256
 
 | 操作 | 效果 |
 | --- | --- |
-| 短按 `Shift` | 切换中英文，提示出现在光标附近，缺少光标位置时移到屏幕中下方 |
+| 短按 `Shift` | 在输入框内切换中英文，提示出现在光标附近，缺少光标位置时移到屏幕中下方；没有输入框时不切换 |
 | `Space` / 主键盘 `1`–`5` | 提交当前候选 / 选择本页对应编号 |
+| 音节后按主键盘 `7` / `8` / `9` / `0` | 指定一声 / 二声 / 三声 / 四声，如 `chang8an7` 筛出「长安」 |
 | `=` / 翻页后的 `-` | 向后 / 向前翻页 |
 | 拼音栏中的 `'` | 自动标出音节边界。可手动输入 `xi'an` 区分读音 |
 | `Enter` / `Shift+Enter` | 提交原始拼写，手动输入的单引号会保留 |
 | `Backspace` / `Shift+Backspace` / `Ctrl+Backspace` | 删除一个字符 / 一个音节 / 清空当前拼音 |
-| `←` / `→`，`Shift+←` / `Shift+→` | 移动一个字符或一个音节 |
+| `←` / `→`，`Shift+←` / `Shift+→` | 移动一个字符或一个音节，到两端可循环 |
 | `Tab` / `Shift+Tab` | 在音节之间前后移动 |
 | 小键盘数字和运算符 | 按键面原义参与输入，可和拼音组成同一条候选 |
 

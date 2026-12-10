@@ -388,11 +388,20 @@ function keypad_input.func(key, env)
   local context = env.engine.context
   -- Lock is a state, not a shortcut modifier. Keep Ctrl/Alt/Super untouched.
   local key_repr = key:repr():gsub("CapsLock%+", ""):gsub("Lock%+", "")
+  local has_virtual_input = env.tail ~= "" or env.buffer ~= "" or env.literal_only
+  -- Plain letters only need this processor when editing mixed input.
+  if not has_virtual_input and key_repr:match("^[a-z]$") then
+    local raw = context.input or ""
+    if not env.dynamic_symbols or not raw:find("[^A-Za-z'0-9 ]") then
+      env.shift_armed = false
+      return 2
+    end
+  end
   local bare = key_repr:gsub("Release%+", ""):gsub("^Shift%+", "")
   local calc_input = context.input or ""
   local wanxiang = env.engine.schema.schema_id == "wanxiang"
   local calc_mode = wanxiang and calc_input:sub(1, 1) == "V" or calc_input:sub(1, 2) == "cC"
-  local mixed = env.tail ~= "" or env.buffer ~= "" or env.literal_only or
+  local mixed = has_virtual_input or
       (env.dynamic_symbols and not calc_mode and calc_input:find("[^A-Za-z'0-9 ]"))
   local shift = bare == "Shift_L" or bare == "Shift_R"
   if shift and mixed then
@@ -453,12 +462,14 @@ function keypad_input.func(key, env)
     end
     return 1
   end
-  -- 主键盘数字：只用于选词，绝不作为输入字符。
-  --
-  -- 数字已加入 speller/alphabet（供小键盘输入数字），若不在最前面拦下来，主键盘
-  -- 数字会被 speller 当成拼写字符吃掉，1-9 选词就失效了。
+  -- 主键盘 1–5 选词，万象拼音中的 7/8/9/0 交给原生标调处理。
   local main_digit = key_repr:match("^(%d)$")
   if main_digit then
+    if wanxiang and not mixed and not calc_mode and main_digit:match("[7890]") and
+        calc_input:match("^[a-z][a-z'7890 ]*$") then
+      local caret = context.caret_pos or #calc_input
+      if caret > 0 and calc_input:sub(caret, caret):match("[a-z7890]") then return 2 end
+    end
     local index = tonumber(main_digit) - 1
     if index < 0 then index = 9 end              -- 0 表示第 10 个
     if context:has_menu() then
@@ -483,14 +494,16 @@ function keypad_input.func(key, env)
       local segment = context.composition:back()
       local page_size = get_page_size(env)
       local page_start = math.floor(segment.selected_index / page_size) * page_size
-      -- 只接受「当前页可见」的数字：页大小为 5 时，6/7/8/9/0 一律不选词。
+      -- 只接受「当前页可见」的选词编号。
       -- 否则按 6 会跳到下一页的第一个候选，与用户看到的候选框不符。
       if index >= page_size then return 1 end
       context:select(page_start + index)
       return 1
     end
     if context:is_composing() then return 1 end   -- 组合中无候选：吞掉，绝不进拼写
-    return 2
+    -- 未组合：主键盘数字直接按字面上屏，落到下面的字面提交分支。
+    -- 从前这里 return 2 把键交还 Rime，而 0-9 在 speller/alphabet 里，空输入时
+    -- 按一下数字就会建起「1」这样的编码并弹出数字候选框；主键盘数字应当只上屏。
   end
   -- Shift+- （下划线）：
   --   组合中 -> 写进输入串 "_"（1 字符），不直接上屏，不参与组词。

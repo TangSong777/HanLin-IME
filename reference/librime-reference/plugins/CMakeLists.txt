@@ -45,6 +45,41 @@ foreach(plugin ${plugins})
   unset(plugin_deps)
   unset(plugin_modules)
   add_subdirectory(${plugin})
+  get_filename_component(plugin_dir "${plugin}" ABSOLUTE)
+  if(plugin_name STREQUAL "rime-lua" AND EXISTS "${plugin_dir}/thirdparty/lua5.4/lua.h")
+    # Unref discarded candidate coroutines before taking one GC step.
+    # A full collection per translation stalls typing, while relying only on
+    # Lua allocation debt can retain native candidates and their dictionaries.
+    set(lua_source_dir "${plugin_dir}/src")
+    set(lua_gears "${lua_source_dir}/lua_gears.cc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${lua_gears}")
+    file(READ "${lua_gears}" lua_gears_code)
+    set(lua_full_gc "LuaTranslation::~LuaTranslation\\(\\) \\{[ \t\r\n]+lua_->gc\\(\\);[ \t\r\n]+\\}")
+    if(lua_gears_code MATCHES "${lua_full_gc}")
+      set(lua_gc_step [=[LuaTranslation::~LuaTranslation() {
+  f_.reset();
+  lua_->to_state([](lua_State* state) {
+    if (lua_gc(state, LUA_GCISRUNNING)) {
+      lua_gc(state, LUA_GCSTEP, 0);
+    }
+  });
+}]=])
+      string(REGEX REPLACE "${lua_full_gc}" "${lua_gc_step}"
+        lua_gears_code "${lua_gears_code}")
+      set(lua_gears_generated "${CMAKE_CURRENT_BINARY_DIR}/hanlin_lua_gears.cc")
+      set(previous_lua_gears "")
+      if(EXISTS "${lua_gears_generated}")
+        file(READ "${lua_gears_generated}" previous_lua_gears)
+      endif()
+      if(NOT lua_gears_code STREQUAL previous_lua_gears)
+        file(WRITE "${lua_gears_generated}" "${lua_gears_code}")
+      endif()
+      get_target_property(lua_sources rime-lua-objs SOURCES)
+      list(FILTER lua_sources EXCLUDE REGEX "(^|/)lua_gears\\.cc$")
+      set_property(TARGET rime-lua-objs PROPERTY SOURCES ${lua_sources} "${lua_gears_generated}")
+      target_include_directories(rime-lua-objs PRIVATE "${lua_source_dir}")
+    endif()
+  endif()
   if(BUILD_MERGED_PLUGINS)
     set(plugins_objs ${plugins_objs} ${plugin_objs})
     list(REMOVE_ITEM plugin_deps ${rime_library})

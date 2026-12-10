@@ -30,8 +30,6 @@ switches:
     states: [表情关, 表情开]
   - name: english_chinese
     states: [翻译关, 英译中]
-  - name: context_reorder
-    states: [上下文关, 上下文开]
   - options: [raw_input, tone_display, full_pinyin]
     states: [原编码, 有声调, 无声调]
     #reset: 2     #对于开关组从0开始数，第几个就reset几可设为默认
@@ -57,7 +55,6 @@ engine:
   processors:
     - lua_processor@*wanxiang.super_processor  #KP小键盘、字母选词、符号快打、超强分词、重复限制、退格限制、声调回退、以词定字
     - lua_processor@*wanxiang.unicode_conversion*P  # 通过ctrl+u快捷键捕获当前高亮候选转换查询unicode，重复按下可还原
-    - lua_processor@*wanxiang.context_reorder*P  #靠自己养的专属上下文调频工具
     - lua_processor@*wanxiang.super_english*P  #英文只能加空格捕获按键操作
     - lua_processor@*wanxiang.partial_commit  #通过ctrl+1~0局部提交10个字以内的句子的前几个字（一般为正确的前几个）使用时要遵循合理的分词结构能促进后续编码打出正确的词汇
     - lua_processor@*wanxiang.super_sequence*P  #手动排序，高亮候选 ctrl+j左移动 ctrl+k 右移动 ctrl+l 移除位移  ctrl+p 置顶
@@ -97,7 +94,6 @@ engine:
     - lua_filter@*wanxiang.auto_phrase  #无感造词，配合super_lookup实现反查时造词
     - lua_filter@*wanxiang.super_lookup  #字词输入中反查辅助筛选
     - lua_filter@*wanxiang.custom_phrase  #用户自定义置顶词与简码前置
-    - lua_filter@*wanxiang.context_reorder*F  #用于输入编码后的上下文调频
     - lua_filter@*wanxiang.super_comment_preedit  #放其他需要注释处理器后面,会有清空注释的操作,超级注释模块，支持错词提示、辅助码显示，部件组字读音注释，支持个性化配置和关闭相应的功能，详情搜索super_comment进行详细配置
     - simplifier@s2t  #简转繁
     - simplifier@s2hk  #简转港
@@ -110,8 +106,8 @@ engine:
     - uniquifier  #去重,必须在最后
 
 grammar:
-  language: wanxiang-lts-zh-hans
-  collocation_max_length: 6
+  language: zh-hans-t-essay-bgc
+  collocation_max_length: 2
   collocation_min_length: 2
   collocation_penalty: -14
   non_collocation_penalty: -6
@@ -132,7 +128,7 @@ translator:
   # encode_commit_history: true  # 预留历史上屏自动编码成词
   core_word_length: 4  # >0 启用，按段学词 + 相邻段拼接
   max_word_length: 7  # >0 启用，过长短语不记整词，只加元素权重
-  contextual_suggestions: false  #开启基于模型预设数据的上下文调频
+  contextual_suggestions: true  #开启基于模型预设数据的上下文调频
   max_homophones: 8
   initial_quality: 3  #初始质量拼音的权重应该比英文大
   spelling_hints: 30  #将注释以词典code字符串形式完全暴露，通过super_comment.lua完全接管，灵活配置。
@@ -361,8 +357,8 @@ editor:
 # 按音节跳转（不循环）     left_by_syllable_no_loop , right_by_syllable_no_loop
 navigator:
   bindings:
-    Left: left_by_char_no_loop
-    Right: right_by_char_no_loop
+    Left: left_by_char
+    Right: right_by_char
     Shift+Left: left_by_syllable
     Shift+Right: right_by_syllable
 
@@ -400,20 +396,6 @@ super_processor:
 
 unicode:
   key: Control+u
-
-context_reorder:
-  db_name: context_reorder
-  enable_fallback_reorder: false
-  context_timeout: 5000
-  custom_classifiers:
-    - 个只名位口人头匹条群批伙多
-    - 张把件台部块根颗粒滴片朵面扇顶栋座所辆艘架盏支枝杆
-    - 双对副套打串束排阵堆叠摞扎
-    - 杯瓶盒包份碗锅盆桶袋罐盘
-    - 次场局回趟顿番遍声项宗桩款步招
-    - 年月天周岁秒分刻代期届任夜季
-    - 本册篇首句段卷幅节堂门帖字行
-    - 米寸尺里斤两吨克升元角毛笔百千万亿
 
 super_tips:
   tips_key: "comma"  # key英文单词不清楚去default找

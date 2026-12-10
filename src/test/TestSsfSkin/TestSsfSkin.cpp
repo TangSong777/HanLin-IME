@@ -916,6 +916,24 @@ void TestNineSliceDegenerate() {
   Check(true, "survived a negative destination offset");
 }
 
+void TestStretchedSliceClipping() {
+  g_case = "9-slice clipped stretch";
+  SsfImage src = MakeImage(5, 3, 0, 0, 0);
+  for (size_t i = 0; i < src.pixels.size(); i += 4)
+    src.pixels[i] = static_cast<uint8_t>(i + 1);
+  SsfImage dst = MakeImage(7, 6, 0, 0, 0, 0);
+  dst.BlitNineSlice(src, NineSlice{}, -3, -2, 9, 7);
+  for (int y = 0; y < dst.height; ++y) {
+    for (int x = 0; x < dst.width; ++x) {
+      const auto actual = dst.pixels[(y * dst.width + x) * 4];
+      const auto expected = x < 6 && y < 5
+          ? src.pixels[(((y + 2) * 3 / 7) * src.width + (x + 3) * 5 / 9) * 4]
+          : 0;
+      CheckEq(actual, expected, "clipping preserves the original sampling phase");
+    }
+  }
+}
+
 void TestBlendAndAlpha() {
   g_case = "Compositing";
   SsfImage dst = MakeImage(4, 4, 0, 0, 0, 0);  // fully transparent
@@ -941,6 +959,11 @@ void TestBlendAndAlpha() {
   dst2.Blend(half, 0, 0);
   CheckEq(dst2.pixels[0], 128, "50% white over black is mid grey");
   CheckEq(dst2.pixels[3], 255, "alpha stays opaque");
+
+  SsfImage transparent = MakeImage(1, 1, 12, 34, 56, 0);
+  transparent.Blend(half, 0, 0);
+  Check(transparent.pixels == half.pixels,
+        "partial alpha over transparency keeps the source color and alpha");
 }
 
 void TestTextAlphaRepair() {
@@ -1107,6 +1130,7 @@ int wmain() {
   TestNineSliceIdentity();
   TestNineSliceStretch();
   TestNineSliceDegenerate();
+  TestStretchedSliceClipping();
   TestBlendAndAlpha();
   TestTextAlphaRepair();
   TestPremultiply();

@@ -344,18 +344,25 @@ namespace HanLin.Tools
         }
     }
 
+    internal enum FrameKind
+    {
+        Window,
+        Dialog,
+        Popup
+    }
+
     internal class HanLinForm : Form
     {
         internal readonly Panel Body;
         protected readonly HoverTips Tips;
         private readonly int cornerRadius;
-        private readonly bool popup;
+        private readonly FrameKind kind;
 
-        internal HanLinForm(string caption, Size size, bool popup = false)
+        internal HanLinForm(string caption, Size size, FrameKind kind = FrameKind.Window)
         {
             Tips = new HoverTips(this);
-            this.popup = popup;
-            cornerRadius = popup ? 8 : Theme.WindowRadius;
+            this.kind = kind;
+            cornerRadius = kind == FrameKind.Popup ? 8 : kind == FrameKind.Dialog ? 12 : Theme.WindowRadius;
             Text = caption;
             Font = Theme.Body;
             BackColor = Theme.Paper;
@@ -367,7 +374,7 @@ namespace HanLin.Tools
             ShowInTaskbar = !popup;
             TopMost = popup;
             ClientSize = size;
-            Padding = new Padding(popup ? 1 : Theme.WindowStroke);
+            Padding = new Padding(frameInset);
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             Body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(popup ? 9 : 16) };
             Controls.Add(Body);
@@ -412,16 +419,61 @@ namespace HanLin.Tools
             SendMessage(Handle, 0x00A1, new IntPtr(2), IntPtr.Zero);
         }
 
+        private bool popup { get { return kind == FrameKind.Popup; } }
+        private int frameInset { get { return kind == FrameKind.Window ? Theme.WindowStroke : 1; } }
+        private Color frameColor
+        {
+            get { return kind == FrameKind.Window ? Theme.WindowEdge : kind == FrameKind.Dialog ? Theme.Line : Theme.Edge; }
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
             UpdateClip();
         }
 
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            UpdateChildClip();
+        }
+
         protected override void OnDpiChanged(DpiChangedEventArgs e)
         {
             base.OnDpiChanged(e);
             UpdateClip();
+            UpdateChildClip();
+        }
+
+        /// <summary>
+        /// 无边框窗口的外框是画在 Form 上的，子控件是矩形，圆角处的弧线会被子控件盖住。
+        /// 这里按内圆角把直接子控件裁成圆角形状，描边在四个角才完整（与 Notes 的 rounded_mask 同一方案）。
+        /// </summary>
+        private void UpdateChildClip()
+        {
+            if (cornerRadius <= 0 || ClientSize.Width < 8 || ClientSize.Height < 8) return;
+            float scale = DeviceDpi / 96f;
+            float stroke = frameInset;
+            float radius = Math.Max(0f, cornerRadius * scale - stroke);
+            var inner = RectangleF.Inflate(ClientRectangle, -stroke, -stroke);
+            if (inner.Width <= 2 || inner.Height <= 2) return;
+            using (var rounded = Theme.Rounded(inner, radius))
+            {
+                foreach (Control child in Controls)
+                {
+                    if (child == null || child.IsDisposed) continue;
+                    using (var path = (GraphicsPath)rounded.Clone())
+                    using (var shift = new Matrix(1f, 0f, 0f, 1f, -child.Left, -child.Top))
+                    {
+                        path.Transform(shift);
+                        var region = new Region(path);
+                        region.Intersect(new RectangleF(0f, 0f, child.Width, child.Height));
+                        var old = child.Region;
+                        child.Region = region;
+                        if (old != null) old.Dispose();
+                    }
+                }
+            }
         }
 
         private void UpdateClip()
@@ -439,20 +491,24 @@ namespace HanLin.Tools
         {
             base.OnPaint(e);
             float scale = DeviceDpi / 96f;
-            float stroke = (popup ? 1 : Theme.WindowStroke) * scale;
+            float stroke = frameInset * scale;
             if (ClientSize.Width <= 2 * stroke || ClientSize.Height <= 2 * stroke) return;
             float radius = cornerRadius * scale;
             var mode = e.Graphics.SmoothingMode;
             var offset = e.Graphics.PixelOffsetMode;
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            // 描边不做抗锯齿：直线边本就是像素对齐的 2 DIP 实心；圆角走 AA 时 2 DIP 环在 45° 只剩约 1.5 DIP 实色，
+            // 看上去比四边细。关掉 AA 后四角与四边一样是足 2 DIP 实心，也和子控件 Region 的像素裁剪边缘一致。
+            e.Graphics.SmoothingMode = SmoothingMode.None;
+            e.Graphics.PixelOffsetMode = PixelOffsetMode.None;
+            // 两遍填充（与 Notes paintEvent 一致）：先填外圆角矩形作描边，再填内圆角矩形作纸面。
+            float innerRadius = Math.Max(0f, radius - stroke);
             using (var outer = Theme.Rounded(ClientRectangle, radius))
-            using (var inner = Theme.Rounded(RectangleF.Inflate(ClientRectangle, -stroke, -stroke), radius - stroke))
-            using (var border = new SolidBrush(popup ? Theme.Edge : Theme.WindowEdge))
+            using (var inner = Theme.Rounded(RectangleF.Inflate(ClientRectangle, -stroke, -stroke), innerRadius))
+            using (var border = new SolidBrush(frameColor))
+            using (var surface = new SolidBrush(Theme.Paper))
             {
-                outer.AddPath(inner, false);
-                outer.FillMode = FillMode.Alternate;
                 e.Graphics.FillPath(border, outer);
+                e.Graphics.FillPath(surface, inner);
             }
             e.Graphics.PixelOffsetMode = offset;
             e.Graphics.SmoothingMode = mode;

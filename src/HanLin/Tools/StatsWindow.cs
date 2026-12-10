@@ -139,8 +139,19 @@ namespace HanLin.Tools
             }
             if (stats == null) return;
             var dates = Enumerable.Range(0, range).Select(offset => stats.Date.AddDays(-offset)).ToArray();
+            // 统计只从第一次有记录的那天开始：更早的日期不是「那天没打字」，而是当时还没有这个功能，
+            // 列出来只会是一串 0，看着像数据丢了。这里把列表起点钳到首条记录；区间内真实为 0 的日子照常显示。
+            if (stats.Days.Count > 0)
+            {
+                DateTime first = stats.Days.Keys.First();
+                dates = dates.Where(day => day >= first).ToArray();
+            }
+            else
+            {
+                dates = new DateTime[0];
+            }
             var counts = dates.Select(stats.On).ToArray();
-            long peak = counts.Max();
+            long peak = counts.Length > 0 ? counts.Max() : 0;
             table.ItemsSource = dates.Select((date, index) => new
             {
                 Date = DisplayDate(date),
@@ -148,7 +159,10 @@ namespace HanLin.Tools
                 Fraction = peak > 0 ? counts[index] / (double)peak : 0
             }).ToArray();
             footer.Text = peak == 0 ? "这段时间暂无打字记录"
-                : "近 " + range + " 天 · 单日最高 " + peak.ToString("N0", CultureInfo.CurrentCulture) + " 字";
+                : (dates.Length < range && dates.Length > 0
+                    ? "统计自 " + DisplayDate(dates[dates.Length - 1]) + " 起 · 单日最高 "
+                    : "近 " + range + " 天 · 单日最高 ")
+                  + peak.ToString("N0", CultureInfo.CurrentCulture) + " 字";
         }
 
         private static string DisplayDate(DateTime day) { return day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture); }

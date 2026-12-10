@@ -411,15 +411,14 @@ class TextService final : public ITfTextInputProcessorEx,
     return manager_ && !(flags_ & TF_TMF_SECUREMODE) && !ContextDisabled(context);
   }
 
-  HWND DetachedTarget(ITfContext* context, bool mode_only = false) const {
+  HWND DetachedTarget(ITfContext* context) const {
     if (!manager_ || (flags_ & (TF_TMF_SECUREMODE | TF_TMF_UIELEMENTENABLEDONLY)))
       return nullptr;
     if (context) {
       LONG value = 0;
       if (ReadInteger(GetCompartment(context, GUID_COMPARTMENT_KEYBOARD_DISABLED).Get(), value) && value)
         return nullptr;
-      if (!mode_only &&
-          (!ReadInteger(GetCompartment(context, GUID_COMPARTMENT_EMPTYCONTEXT).Get(), value) || !value))
+      if (!ReadInteger(GetCompartment(context, GUID_COMPARTMENT_EMPTYCONTEXT).Get(), value) || !value)
         return nullptr;
     }
     const auto foreground = GetForegroundWindow();
@@ -432,9 +431,12 @@ class TextService final : public ITfTextInputProcessorEx,
   Key EligibleKey(ITfContext* context, UINT vk, int symbol, int modifiers) const {
     if (!symbol) return {};
     if (TestContext(context)) return {symbol, modifiers};
-    const auto target = DetachedTarget(context, IsShiftKey(vk));
-    if (!target || (!IsShiftKey(vk) && !(composing_ && detached_target_ == target) &&
-                    (vk < 'A' || vk > 'Z')))
+    // A tap on Shift switches the mode only where text can be typed. On the
+    // desktop, a list or another empty context there is no mode to change, so
+    // the key stays with the application instead of being claimed.
+    if (IsShiftKey(vk)) return {};
+    const auto target = DetachedTarget(context);
+    if (!target || (!(composing_ && detached_target_ == target) && (vk < 'A' || vk > 'Z')))
       return {};
     return {symbol, modifiers, target};
   }

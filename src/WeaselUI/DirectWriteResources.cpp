@@ -60,6 +60,33 @@ DirectWriteResources::DirectWriteResources(weasel::UIStyle& style,
 
 DirectWriteResources::~DirectWriteResources() {}
 
+// ID2D1DCRenderTarget::BindDC re-reads the device context bounds and DPI on
+// every call, but the candidate window paints into a DIB DC that survives
+// between frames: rebinding the same surface and size is pure overhead. Cache
+// the last successful binding and hand back S_OK while it still applies. A
+// failure or a recreated target clears the cache so the next frame rebinds.
+HRESULT DirectWriteResources::BindDC(HDC hdc, const RECT& rect) {
+  if (pRenderTarget == NULL || hdc == NULL) return E_INVALIDARG;
+#if defined(HANLIN_DCBIND_NO_CACHE)
+  const bool reusable = false;
+#else
+  const bool reusable =
+      bound_dc_ == hdc && bound_rect_.left == rect.left &&
+      bound_rect_.top == rect.top && bound_rect_.right == rect.right &&
+      bound_rect_.bottom == rect.bottom;
+#endif
+  if (reusable) return S_OK;
+  RECT bounds = rect;
+  const HRESULT hr = pRenderTarget->BindDC(hdc, &bounds);
+  if (SUCCEEDED(hr)) {
+    bound_dc_ = hdc;
+    bound_rect_ = bounds;
+  } else {
+    bound_dc_ = NULL;
+  }
+  return hr;
+}
+
 HRESULT DirectWriteResources::InitResources(const wstring& label_font_face,
                                             const int& label_font_point,
                                             const wstring& font_face,

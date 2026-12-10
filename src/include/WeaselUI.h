@@ -152,6 +152,15 @@ class DirectWriteResources {
   void ResetLayout() { pTextLayout.Reset(); }
   void SetBrushColor(const D2D1_COLOR_F& color) { pBrush->SetColor(color); }
   void SetDpi(const UINT& dpi);
+  // Both paint paths draw into a DIB device context that is kept between
+  // frames. ID2D1DCRenderTarget::BindDC re-reads the bounds every call, so
+  // remember the binding and skip the call while the surface and bounds are
+  // unchanged; a recreated render target starts with an empty binding.
+  HRESULT BindDC(HDC hdc, const RECT& rect);
+  void InvalidateDCBinding() {
+    bound_dc_ = NULL;
+    bound_rect_ = {};
+  }
 
   float dpiScaleFontPoint, dpiScaleLayout;
   ComPtr<ID2D1Factory> pD2d1Factory;
@@ -165,6 +174,8 @@ class DirectWriteResources {
   ComPtr<ID2D1SolidColorBrush> pBrush;
 
  private:
+  HDC bound_dc_ = NULL;
+  RECT bound_rect_ = {};
   UIStyle& _style;
   void _ParseFontFace(const std::wstring& fontFaceStr,
                       DWRITE_FONT_WEIGHT& fontWeight,

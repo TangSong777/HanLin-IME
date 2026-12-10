@@ -6,9 +6,10 @@
   · 小键盘数字（KP_0…KP_9）进入**真实输入串**，参与拼写与造句
       woshi + KP_4        -> input "woshi4"（Rime 可造出「我是4」）
       esp + KP_3 + KP_2   -> input "esp32"
-  · 主键盘数字只用于选词，绝不进入输入串
+  · 主键盘 1–5 用于选词，万象接受 7/8/9/0 指定声调
       无虚拟尾巴时 -> 调 context:select(index)（代为执行 Rime 原生选择）
       有虚拟尾巴时 -> 走原来的虚拟 buffer 路径
+  · 未组合（空输入）时按主键盘数字 -> 直接按字面上屏，不建编码、不弹候选框
   · 小键盘运算符与普通标点仍进入虚拟尾巴（不参与拼写）
 """
 import sys
@@ -27,7 +28,7 @@ local function eq(a,b)
 end
 
 -- menu=false 用来模拟「组合中但没有候选」
-local function fixture(input, menu)
+local function fixture(input, menu, schema_id)
   local c = {input=input or '', props={}, caret_pos=#(input or ''), menu=menu ~= false}
   c.update_notifier = {connect=function(_, callback)
     c.notify=callback; return {disconnect=function() end}
@@ -45,7 +46,7 @@ local function fixture(input, menu)
   function c:get_selected_candidate() return seg:get_candidate_at(seg.selected_index) end
   c.composition={back=function() return seg end}
   local outputs={}
-  local e={context=c, schema={config={get_int=function() return 5 end}}}
+  local e={context=c, schema={schema_id=schema_id,config={get_int=function() return 5 end}}}
   function e:commit_text(s) outputs[#outputs+1]=s end
   local env={engine=e}; processor.init(env)
   local function key(s)
@@ -98,7 +99,7 @@ c,e,k,o=fixture('ni'); c.caret_pos=0; k('KP_4')
 eq(#o,0); eq(e.buffer,'4'); eq(c.input,'ni')
 
 --------------------------------------------------------------------------
--- 3. 主键盘数字：只选词，绝不进输入串
+-- 3. 主键盘数字：选词和万象标调
 --------------------------------------------------------------------------
 -- 普通拼音组合（无虚拟尾巴）-> 代为执行原生选择，索引 0-based
 c,e,k,o=fixture('nihao'); k('2'); eq(c.sel,1); eq(c.input,'nihao')
@@ -115,11 +116,23 @@ c,e,k,o,s=fixture('nihao'); s.selected_index=0;  k('1'); eq(c.sel,0)
 c,e,k,o,s=fixture('nihao'); s.selected_index=5;  k('6'); eq(c.sel,nil)
 -- 组合中但没有候选 -> 吞掉，数字不进入输入
 c,e,k,o=fixture('nihao', false); k('3'); eq(c.input,'nihao'); eq(c.sel,nil)
--- 未组合 -> 交还宿主（正常打出数字）
-c,e,k,o=fixture(''); eq(k('3'),2)
+-- 未组合 -> 直接按字面上屏，不建编码、不弹候选框
+for d in ('0123456789'):gmatch('.') do
+  c,e,k,o=fixture(''); eq(k(d),1); eq(o[#o],d); eq(c.input,'')
+end
 -- 有虚拟尾巴 -> 走 buffer 路径，不调原生选择
 c,e,k,o=fixture('ni'); k('KP_Add'); k('h'); k('a'); k('o'); k('1')
 eq(e.buffer,'C0+'); eq(c.sel,nil); eq(c.input,'hao')
+-- 万象的声调键放行给后续处理器，数字选词和小键盘由寒淋处理。
+for digit in ('7890'):gmatch('.') do
+  c,e,k,o=fixture('chang',true,'wanxiang'); eq(k(digit),2); eq(c.input,'chang'..digit)
+  c,e,k,o=fixture('chang',false,'wanxiang'); eq(k(digit),2)
+end
+c,e,k,o=fixture('chang8an7',true,'wanxiang'); k('1'); eq(c.sel,0)
+c,e,k,o=fixture('chang8an',true,'wanxiang'); k('6'); eq(c.input,'chang8an'); eq(c.sel,nil)
+c,e,k,o=fixture('chang8an',true,'wanxiang'); c.caret_pos=0; eq(k('7'),1)
+c,e,k,o=fixture('ni',true,'wanxiang'); k('KP_Add'); eq(k('7'),1); eq(e.tail,'+')
+c,e,k,o=fixture('ni',true,'wanxiang'); eq(k('KP_9'),1); eq(c.input,'ni9')
 
 --------------------------------------------------------------------------
 -- 4. 提交与选择

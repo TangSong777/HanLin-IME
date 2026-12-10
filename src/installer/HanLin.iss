@@ -1,7 +1,7 @@
 #define HanLinProduct "IME"
 #define MyAppName "寒淋输入法"
 #ifndef MyAppVersion
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #endif
 #define MyAppVersionQuad MyAppVersion + ".0"
 #define MyAppPublisher "TangSong777"

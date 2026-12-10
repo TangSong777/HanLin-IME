@@ -20,7 +20,6 @@ patch:
     - lua_processor@*keypad_input                 # 寒淋：小键盘原义输入
     - lua_processor@*wanxiang.super_processor
     - lua_processor@*wanxiang.unicode_conversion*P
-    - lua_processor@*wanxiang.context_reorder*P
     - lua_processor@*wanxiang.partial_commit
     - lua_processor@*wanxiang.super_sequence*P
     - lua_processor@*wanxiang.super_tips
@@ -67,7 +66,6 @@ patch:
     # 不再提供简繁切换（对应 switches 里的 s2t / s2hk / s2tw 也会失效）。
     - lua_filter@*wanxiang.charset_filter
     - lua_filter@*wanxiang.super_lookup
-    - lua_filter@*wanxiang.context_reorder*F
     - lua_filter@*wanxiang.super_comment_preedit
     - simplifier@emoji
     - lua_filter@*wanxiang.super_replacer
@@ -90,8 +88,7 @@ patch:
 
   # ─────────────────────────────────────────────────────────────
   # ⑤ 菜单
-  #    上游是 6（7890 留作声调）。寒淋用 5，配合 keypad_input 的
-  #    ni1–ni5 选词、ni6–ni9/ni0 无动作。改这里要同步改 lua 的假设。
+  #    寒淋每页 5 项。主键盘 1–5 选词，7/8/9/0 用于拼音标调。
   # ─────────────────────────────────────────────────────────────
   menu/page_size: 5
 

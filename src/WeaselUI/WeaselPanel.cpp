@@ -1494,9 +1494,9 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
 
     // begin  texts drawing, if pRenderTarget failed, force to reinit
     // directwrite resources
-    if (FAILED(pDWR->pRenderTarget->BindDC(memDC, &rcw))) {
+    if (FAILED(pDWR->BindDC(memDC, rcw))) {
       _InitFontRes(true);
-      pDWR->pRenderTarget->BindDC(memDC, &rcw);
+      pDWR->BindDC(memDC, rcw);
     }
     pDWR->pRenderTarget->BeginDraw();
     // draw auxiliary string
@@ -2504,11 +2504,11 @@ bool WeaselPanel::_SsfDoPaint(CDCHandle dc) {
   if (pDWR != NULL && pDWR->pRenderTarget != NULL &&
       pDWR->pBrush != NULL) {
     CRect rcw(0, 0, w, h);
-    HRESULT bind_result = pDWR->pRenderTarget->BindDC(memDC, &rcw);
+    HRESULT bind_result = pDWR->BindDC(memDC, rcw);
     if (FAILED(bind_result)) {
       _InitFontRes(true);
       if (pDWR != NULL && pDWR->pRenderTarget != NULL)
-        bind_result = pDWR->pRenderTarget->BindDC(memDC, &rcw);
+        bind_result = pDWR->BindDC(memDC, rcw);
     }
     if (SUCCEEDED(bind_result)) {
       // ID2D1DCRenderTarget::BeginDraw returns void, unlike the other Direct2D

@@ -16,11 +16,11 @@ namespace {
 inline void BlendPixel(uint8_t* dst, const uint8_t* src) {
   const unsigned sa = src[3];
   if (sa == 0) return;
-  if (sa == 255) {
+  if (sa == 255 || dst[3] == 0) {
     dst[0] = src[0];
     dst[1] = src[1];
     dst[2] = src[2];
-    dst[3] = 255;
+    dst[3] = src[3];
     return;
   }
   const unsigned inv = 255u - sa;
@@ -159,20 +159,35 @@ void SsfImage::BlitNineSlice(const SsfImage& src,
   auto blit = [&](int sx, int sy, int swidth, int sheight, int ddx, int ddy,
                   int dwidth, int dheight) {
     if (swidth <= 0 || sheight <= 0 || dwidth <= 0 || dheight <= 0) return;
-    for (int y = 0; y < dheight; ++y) {
-      const int dyp = ddy + y;
-      if (dyp < 0 || dyp >= height) continue;
-      const int syy =
-          sy + static_cast<int>(static_cast<long long>(y) * sheight / dheight);
-      if (syy < 0 || syy >= sh) continue;
-      uint8_t* drow = PixelAt(*this, 0, dyp);
-      for (int x = 0; x < dwidth; ++x) {
-        const int dxp = ddx + x;
-        if (dxp < 0 || dxp >= width) continue;
-        const int sxx =
-            sx + static_cast<int>(static_cast<long long>(x) * swidth / dwidth);
-        if (sxx < 0 || sxx >= sw) continue;
-        BlendPixel(drow + static_cast<size_t>(dxp) * 4, PixelAt(src, sxx, syy));
+    const auto x0 = (std::max)(0LL, -static_cast<long long>(ddx));
+    const auto y0 = (std::max)(0LL, -static_cast<long long>(ddy));
+    const auto x1 = (std::min)(static_cast<long long>(dwidth), static_cast<long long>(width) - ddx);
+    const auto y1 = (std::min)(static_cast<long long>(dheight), static_cast<long long>(height) - ddy);
+    if (x0 >= x1 || y0 >= y1) return;
+
+    // Start at the clipped column, including its fractional source position.
+    // Advancing the quotient and remainder samples floor(x * swidth / dwidth)
+    // without dividing for each pixel.
+    const auto source_x = x0 * swidth;
+    const int first_column = sx + static_cast<int>(source_x / dwidth);
+    const auto first_fraction = static_cast<unsigned>(source_x % dwidth);
+    const unsigned denominator = dwidth;
+    const unsigned step_fraction = swidth % dwidth;
+    const size_t step_bytes = static_cast<size_t>(swidth / dwidth) * 4;
+    const int columns = static_cast<int>(x1 - x0);
+    const int dest_column = static_cast<int>(ddx + x0);
+    for (auto y = y0; y < y1; ++y) {
+      const int source_row = sy + static_cast<int>(y * sheight / dheight);
+      const auto* sample = PixelAt(src, first_column, source_row);
+      auto* dest = PixelAt(*this, dest_column, static_cast<int>(ddy + y));
+      unsigned fraction = first_fraction;
+      for (int x = 0; x < columns; ++x) {
+        BlendPixel(dest, sample);
+        fraction += step_fraction;
+        const bool next_column = fraction >= denominator;
+        sample += step_bytes + (next_column ? 4 : 0);
+        if (next_column) fraction -= denominator;
+        dest += 4;
       }
     }
   };

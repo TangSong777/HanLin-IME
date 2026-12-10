@@ -20,11 +20,6 @@
 --   chat     →  ChatGPT                 （首音节 4 个字符，不触发）
 --   ubun     →  Ubuntu                  （首音节 4 个字符，不触发）
 
-local function leading_ascii_len(text)
-  local run = text:match("^([A-Za-z]+)")
-  return run and #run or 0
-end
-
 -- 第一个音节是否只有一个字母：看 preedit 的首段（分隔符是 '）
 local function has_single_letter_first_syllable(env)
   local ok, preedit = pcall(function() return env.engine.context:get_preedit() end)
@@ -42,11 +37,13 @@ local function has_single_letter_first_syllable(env)
 end
 
 local function filter(input, env)
-  local short_prefix = has_single_letter_first_syllable(env)
+  local short_prefix
   for cand in input:iter() do
     local text = cand.text or ""
-    if short_prefix and cand.type ~= "custom_english" and leading_ascii_len(text) >= 2 then
-      -- 单字母音节接出来的英文词/造句，丢弃
+    -- Pure Chinese candidates do not need the preedit lookup.
+    if short_prefix ~= false and cand.type ~= "custom_english" and text:find("^[A-Za-z][A-Za-z]") then
+      if short_prefix == nil then short_prefix = has_single_letter_first_syllable(env) end
+      if not short_prefix then yield(cand) end
     else
       yield(cand)
     end

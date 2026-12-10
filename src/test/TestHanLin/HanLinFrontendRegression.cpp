@@ -396,8 +396,51 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
         GetModuleHandleW(nullptr), nullptr);
     if (activate_window) {
       ShowWindow(window, SW_SHOW);
-      SetForegroundWindow(window);
-      SetFocus(window);
+      // Keep the probe window above the shell's own windows so the focus click
+      // below lands on it rather than on whatever was covering that area.
+      SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      // The probe is usually started by a background process; attach to the
+      // current foreground thread first so the isolated window can take focus
+      // the same way it does when a user launches the harness.
+      const auto switch_to = reinterpret_cast<void(WINAPI*)(HWND, BOOL)>(
+          GetProcAddress(GetModuleHandleW(L"user32.dll"), "SwitchToThisWindow"));
+      for (int attempt = 0; attempt < 20 && GetForegroundWindow() != window; ++attempt) {
+        const HWND foreground = GetForegroundWindow();
+        const DWORD foreground_thread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+        const DWORD current_thread = GetCurrentThreadId();
+        const bool attached = foreground_thread && foreground_thread != current_thread &&
+            AttachThreadInput(current_thread, foreground_thread, TRUE);
+        if (attempt == 0) {
+          // A background launch has no foreground rights; a synthetic Alt tap clears
+          // the foreground lock the same way the shell does for a real user.
+          keybd_event(VK_MENU, 0, 0, 0);
+          keybd_event(VK_MENU, 0, KEYEVENTF_KEYUP, 0);
+        }
+        SetForegroundWindow(window);
+        BringWindowToTop(window);
+        SetFocus(window);
+        if (attached) AttachThreadInput(current_thread, foreground_thread, FALSE);
+        if (GetForegroundWindow() != window && switch_to) switch_to(window, TRUE);
+        if (GetForegroundWindow() != window) Sleep(40);
+      }
+      const HWND active = GetForegroundWindow();
+      std::printf("activation: window=%p foreground=%p same=%d\n", (void*)window, (void*)active, active == window);
+      if (active != window) {
+        // When the harness is launched by a background shell the foreground lock
+        // can still refuse the switch; a real click inside the window is input the
+        // shell cannot fake away, so the window takes focus the user way.
+        RECT rect{};
+        GetWindowRect(window, &rect);
+        POINT saved{};
+        GetCursorPos(&saved);
+        SetCursorPos((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+        mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        SetCursorPos(saved.x, saved.y);
+        for (int attempt = 0; attempt < 20 && GetForegroundWindow() != window; ++attempt) Sleep(20);
+        std::printf("activation click: foreground=%p same=%d\n", (void*)GetForegroundWindow(), GetForegroundWindow() == window);
+        SetWindowPos(window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      }
     }
     store->view_window = window;
     ComPtr<ITfDocumentMgr> previous;
@@ -406,9 +449,9 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
     manager->SetFocus(document.Get());
     struct Popup { int role; HWND window; RECT rect; };
-    auto popup = [](int role) {
+    auto popup = [](int role, ULONGLONG timeout = 1500) {
       Popup found{role, nullptr, {}};
-      const auto deadline = GetTickCount64() + 1500;
+      const auto deadline = GetTickCount64() + timeout;
       do {
         EnumWindows([](HWND window, LPARAM param) -> BOOL {
           auto& found = *reinterpret_cast<Popup*>(param);
@@ -449,10 +492,17 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
           fallback.bottom <= work.bottom;
       detached &= key('1') && store->text.empty();
       passed &= Check(detached, "no editor shows candidates centered in the lower work area; selection edits no document");
-      const bool toggles = shift_press() && send_key(VK_LSHIFT, {}, true).tested &&
-          host_key('N') && function_keys() && shift_press() &&
-          send_key(VK_LSHIFT, {}, true).tested && key('N');
-      passed &= Check(toggles, "standalone Shift and F1-F12 are preserved without a text context");
+      // Without editable text a Shift tap is not a mode switch: it goes to the
+      // app like any shortcut and the mode stays Chinese, so the spelling still
+      // composes in Chinese afterwards (nothing was toggled).
+      const auto tap_through = [&]() {
+        if (!shift_press()) return false;
+        const auto tap = send_key(VK_LSHIFT, {}, true);
+        return tap.succeeded && !tap.tested && !tap.eaten;
+      };
+      const bool preserved = tap_through() && tap_through() && keys_for("NIHAO") &&
+          key(VK_ESCAPE) && function_keys() && store->text.empty();
+      passed &= Check(preserved, "standalone Shift leaves the mode alone outside a text context; F1-F12 still pass");
     } else {
       // Drive real layered windows without taking focus from another application.
       State reply;
@@ -469,22 +519,17 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
           call(Command::Place, {x, y - 1, x + 1, y, kVisiblePlacement | kCenterPlacement | kDetachedPlacement}),
           "detached candidate and mode feedback received by the backend");
     }
-    const auto tip = popup(2);
+    const bool menu_started = !activate_window || keys_for("NIHAO");
     const auto menu = popup(1);
-    RECT intersection{};
-    passed &= Check(tip.window && menu.window && tip.window != menu.window &&
-        abs((tip.rect.left + tip.rect.right) - (work.left + work.right)) < 10 &&
-        tip.rect.bottom < menu.rect.top && !IntersectRect(&intersection, &tip.rect, &menu.rect),
-        "mode icon has its own lower-center window above the floating candidate menu");
-    passed &= Check((GetWindowLongPtrW(tip.window, GWL_EXSTYLE) & WS_EX_TRANSPARENT) &&
-        !(GetWindowLongPtrW(menu.window, GWL_EXSTYLE) & WS_EX_TRANSPARENT),
-        "mode tip is click-through; candidates remain interactive");
+    const auto tip = popup(2, 0);
+    std::printf("detached windows: started=%d tip=%p menu=%p\n", menu_started, (void*)tip.window, (void*)menu.window);
+    passed &= Check(menu_started && menu.window && (!activate_window || !tip.window),
+        "Shift taps outside a text context show no mode icon; floating candidates stay");
+    passed &= Check(menu.window && !(GetWindowLongPtrW(menu.window, GWL_EXSTYLE) & WS_EX_TRANSPARENT),
+        "floating candidates remain interactive");
     Sleep(1200);
-    passed &= Check(IsWindowVisible(tip.window), "mode icon is still visible after 1.2 seconds");
-    const auto deadline = GetTickCount64() + 2500;
-    while (IsWindowVisible(tip.window) && GetTickCount64() < deadline) Sleep(20);
-    passed &= Check(!IsWindowVisible(tip.window) && IsWindowVisible(menu.window),
-        "mode icon times out without hiding the candidate list");
+    passed &= Check(menu.window && IsWindowVisible(menu.window),
+        "floating candidates stay visible after 1.2 seconds");
     if (activate_window) key(VK_ESCAPE);
     else {
       State reply;
@@ -595,6 +640,7 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::wstring_view option = argc == 3 ? argv[2] : L"";
   const bool menu_request = option == L"--tray-init";
   const bool placement = option == L"--placement" || option == L"--overlay";

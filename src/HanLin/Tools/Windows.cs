@@ -328,7 +328,7 @@ namespace HanLin.Tools
 
             var general = AddSection(tabs, "常规", 24, 29, 44, 34, 0);
             general.Controls.Add(Theme.Label("输入方案", Theme.Small, Theme.Muted), 0, 0);
-            general.Controls.Add(Theme.Label("雾凇拼音"), 0, 1);
+            general.Controls.Add(Theme.Label(host.SchemaName()), 0, 1);
             var generalActions = Theme.Layout(2, 0);
             generalActions.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 152);
             generalActions.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
@@ -570,7 +570,7 @@ namespace HanLin.Tools
 
         private static DialogResult Display(Form owner, string title, string text, string action, bool cancel)
         {
-            using (var window = new HanLinForm(title, new Size(468, 255)) { ShowInTaskbar = false })
+            using (var window = new HanLinForm(title, new Size(468, 255), FrameKind.Dialog) { ShowInTaskbar = false })
             {
                 window.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
                 var message = Theme.Label(text);

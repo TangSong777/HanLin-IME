@@ -140,6 +140,18 @@ namespace HanLin.Tools
             base.OnClosed(e);
         }
 
+        protected override Forms.CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                // 托盘菜单是本进程唯一的可见窗口。不声明工具窗口时，Windows 会把它当成普通
+                // 顶层窗口，每次右键托盘都在任务栏多出一个 HanLinTools 按钮；声明后不再出现。
+                parameters.ExStyle |= 0x00000080;
+                return parameters;
+            }
+        }
+
         private IntPtr ObserveOutsideClick(int code, IntPtr message, IntPtr data)
         {
             if (code == 0 && !dismissPosted && Visible)

@@ -232,6 +232,67 @@ namespace HanLin.Tools
             }
         }
 
+        internal string SchemaName()
+        {
+            string id = SchemaId();
+            if (string.IsNullOrEmpty(id)) return "未知方案";
+            foreach (string folder in new[] { Path.Combine(DirectoryPath, "build"), DirectoryPath,
+                Path.Combine(Shared, "build"), Shared, Preset })
+            {
+                string file = Path.Combine(folder, id + ".schema.yaml");
+                if (!File.Exists(file)) continue;
+                string name = ReadSchemaName(File.ReadAllLines(file, WordStore.Utf8));
+                if (!string.IsNullOrEmpty(name)) return name;
+            }
+            return id;
+        }
+
+        private string SchemaId()
+        {
+            foreach (string file in new[] { Path.Combine(DirectoryPath, "default.custom.yaml"),
+                Path.Combine(Shared, "default.yaml") })
+            {
+                if (!File.Exists(file)) continue;
+                foreach (string line in File.ReadAllLines(file, WordStore.Utf8))
+                {
+                    Match match = Regex.Match(line, @"^\s*-\s*schema\s*:\s*([A-Za-z0-9_.-]+)");
+                    if (match.Success) return match.Groups[1].Value;
+                }
+            }
+            return null;
+        }
+
+        private static string ReadSchemaName(string[] lines)
+        {
+            // 方案名在 schema: 块里（缩进两格），编译后的 build 文件还可能加顶层字段，
+            // 所以先找 schema: 块内的 name，再退回顶层 name。
+            bool inside = false;
+            foreach (string line in lines)
+            {
+                if (Regex.IsMatch(line, @"^schema\s*:\s*$")) { inside = true; continue; }
+                if (inside && line.Length != 0 && !char.IsWhiteSpace(line[0])) inside = false;
+                if (!inside) continue;
+                Match nested = Regex.Match(line, @"^\s+name\s*:\s*(.+)$");
+                if (nested.Success) return CleanScalar(nested.Groups[1].Value);
+            }
+            foreach (string line in lines)
+            {
+                Match match = Regex.Match(line, @"^name\s*:\s*(.+)$");
+                if (match.Success) return CleanScalar(match.Groups[1].Value);
+            }
+            return null;
+        }
+
+        private static string CleanScalar(string raw)
+        {
+            string value = raw.Trim();
+            if (value.Length >= 2 && (value[0] == '"' || value[0] == '\'') && value[value.Length - 1] == value[0])
+                value = value.Substring(1, value.Length - 2).Trim();
+            int comment = value.IndexOf(" #", StringComparison.Ordinal);
+            if (comment > 0) value = value.Substring(0, comment).Trim();
+            return value.Length == 0 ? null : value;
+        }
+
         private int RunHost(params string[] args)
         {
             using (var process = LaunchHost(args))
