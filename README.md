@@ -82,7 +82,7 @@ Get-FileHash .\HanLin-Setup-2.1.0.exe -Algorithm SHA256
 
 构建需要 PowerShell 7、Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、CMake、Ninja、Boost 1.82 和 .NET Framework 4.8 构建环境。制作安装包需要 Inno Setup 6.6 或更新版本。
 
-在同系列已安装的寒淋中可以取得带 Lua、语法模型和混合输入支持的 `rime.dll`，通过 `-EngineDll` 传给构建脚本。也可以从仓库中的 [librime 源码](reference/librime-reference) 及所需插件构建对应的 x64 引擎。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
+在同系列已安装的寒淋中可以取得带 Lua、语法模型和混合输入支持的 `rime.dll`，通过 `-EngineDll` 传给构建脚本。也可以从仓库中的 [librime 源码](reference/librime-reference) 及所需插件构建对应的 x64 引擎。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
 
 ```powershell
 pwsh -NoProfile -File .\src\build-hanlin.ps1 -EngineDll 'C:\Program Files\HanLin\rime.dll' -BuildRegression

@@ -14,6 +14,10 @@ endif()
 string(REPLACE "." "," HANLIN_VERSION_NUMBERS "${HANLIN_VERSION}.0")
 configure_file(HanLinVersionDefs.h.in HanLinVersionDefs.h @ONLY)
 include_directories("${CMAKE_CURRENT_BINARY_DIR}")
+set(HANLIN_ENGINE_INCLUDE_DIR "" CACHE PATH "Public librime dependency headers")
+if(HANLIN_ENGINE_INCLUDE_DIR)
+  include_directories(SYSTEM "${HANLIN_ENGINE_INCLUDE_DIR}")
+endif()
 set_property(SOURCE HanLinVersion.rc APPEND PROPERTY OBJECT_DEPENDS
   "${CMAKE_CURRENT_BINARY_DIR}/HanLinVersionDefs.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/icons/hanlin.ico"

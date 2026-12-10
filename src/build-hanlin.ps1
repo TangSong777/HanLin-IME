@@ -4,7 +4,8 @@ param(
     [string]$OutputRoot = (Join-Path $PSScriptRoot 'output'),
     [string]$SharedDataDir,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version,
-    [switch]$BuildRegression
+    [switch]$BuildRegression,
+    [string]$EngineIncludeDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,14 @@ $cmake = (Get-Command cmake.exe -CommandType Application).Source
 $boost = Get-BoostRoot
 $source = Join-Path $PSScriptRoot 'HanLin'
 $engine = (Get-Item -LiteralPath $EngineDll).FullName
+$includeOption = ''
+if ($EngineIncludeDir) {
+    $headers = (Get-Item -LiteralPath $EngineIncludeDir).FullName
+    if (!(Test-Path -LiteralPath (Join-Path $headers 'X11\keysym.h') -PathType Leaf)) {
+        throw 'EngineIncludeDir must contain X11/keysym.h.'
+    }
+    $includeOption = '"-DHANLIN_ENGINE_INCLUDE_DIR={0}"' -f $headers
+}
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)
 if (-not $Version) { $Version = Get-HanLinVersion (Join-Path $PSScriptRoot 'installer\HanLin.iss') }
 $sourceFingerprint = Get-HanLinSourceFingerprint $PSScriptRoot
@@ -34,7 +43,7 @@ try {
             ('-DHANLIN_BUILD_HOST=ON -DBOOST_ROOT="{0}"' -f $boost)
         } else { '-DHANLIN_BUILD_HOST=OFF' }
         $regression = if ($BuildRegression) { 'ON' } else { 'OFF' }
-        $command = 'call "{0}" >nul && "{1}" -S "{2}" -B "{3}" -GNinja -DCMAKE_BUILD_TYPE=Release -DHANLIN_BUILD_REGRESSION={4} -DHANLIN_VERSION={5} {6} && "{1}" --build "{3}"' -f $vcvars, $cmake, $source, $build, $regression, $Version, $options
+        $command = 'call "{0}" >nul && "{1}" -S "{2}" -B "{3}" -GNinja -DCMAKE_BUILD_TYPE=Release -DHANLIN_BUILD_REGRESSION={4} -DHANLIN_VERSION={5} {6} {7} && "{1}" --build "{3}"' -f $vcvars, $cmake, $source, $build, $regression, $Version, $options, $includeOption
         & cmd.exe /d /c $command
         if ($LASTEXITCODE -ne 0) { throw "HanLin $architecture build failed ($LASTEXITCODE)" }
     }
