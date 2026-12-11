@@ -1,4 +1,5 @@
 #include "TsfObjects.h"
+#include "../include/HanLinIcons.h"
 
 #include <new>
 
@@ -96,7 +97,8 @@ HRESULT RegisterTip() {
   result = RegisterCom(image);
   if (FAILED(result)) return result;
   result = profiles->RegisterProfile(kTip, kLanguage, kProfile, kName,
-      static_cast<ULONG>(std::size(kName) - 1), image, size, 0, nullptr, 0, FALSE, 0);
+      static_cast<ULONG>(std::size(kName) - 1), image, size,
+      static_cast<ULONG>(-IDI_HANLIN_APP), nullptr, 0, FALSE, 0);
   if (SUCCEEDED(result)) {
     for (const auto* category : kCategories) {
       result = categories->RegisterCategory(kTip, *category, kTip);

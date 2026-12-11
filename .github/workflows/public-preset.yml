@@ -1,0 +1,22 @@
+name: Public input preset
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  preset:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - shell: pwsh
+        run: |
+          $preset = 'rime-config/custom_phrase.txt'
+          if (Get-Content -LiteralPath $preset -Encoding utf8 | Where-Object { $_ -match '^\s*[^#;\s]' } | Select-Object -First 1) {
+            throw 'The public preset must contain only comments and empty lines.'
+          }
+          $staged = Join-Path $env:RUNNER_TEMP 'public-mixed-tokens.yml'
+          & ./src/build-support/gen-mixed-tokens.ps1 -CustomPhrase $preset -Out $staged
+          if ((Get-Content -LiteralPath $staged -Raw) -cne (Get-Content -LiteralPath 'rime-config/mixed_tokens.dict.yaml' -Raw)) {
+            $expected = (Get-Content -LiteralPath $staged -Raw).Replace("`r`n", "`n")
+            $current = (Get-Content -LiteralPath 'rime-config/mixed_tokens.dict.yaml' -Raw).Replace("`r`n", "`n")
+            if ($expected -cne $current) { throw 'Regenerate the public mixed token dictionary from the public preset.' }
+          }

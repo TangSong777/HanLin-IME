@@ -1,7 +1,7 @@
 #define HanLinProduct "IME"
 #define MyAppName "寒淋输入法"
 #ifndef MyAppVersion
-#define MyAppVersion "2.1.0"
+#define MyAppVersion "2.1.1"
 #endif
 #define MyAppVersionQuad MyAppVersion + ".0"
 #define MyAppPublisher "TangSong777"
@@ -118,13 +118,16 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ClassKey, Registered, Tip64, Tip86: string;
+  RegisteredX86: Boolean;
 begin
   if CurStep <> ssPostInstall then exit;
   ClassKey := 'Software\Classes\CLSID\{0857A4AE-7B77-47F3-98EC-FC98F5980111}\InprocServer32';
   Tip64 := ExpandConstant('{app}\x64\{#Tip64Name}');
   Tip86 := ExpandConstant('{app}\x86\{#Tip86Name}');
-  if not RegQueryStringValue(HKLM64, ClassKey, '', Registered) or (CompareText(Registered, Tip64) <> 0) then
-    RegisterServer(True, Tip64, False);
-  if not RegQueryStringValue(HKLM32, ClassKey, '', Registered) or (CompareText(Registered, Tip86) <> 0) then
+  RegisteredX86 := not RegQueryStringValue(HKLM32, ClassKey, '', Registered) or (CompareText(Registered, Tip86) <> 0);
+  if RegisteredX86 then
     RegisterServer(False, Tip86, False);
+  { x86 and x64 share the TSF profile. Leave its icon pointing to the native DLL. }
+  if RegisteredX86 or not RegQueryStringValue(HKLM64, ClassKey, '', Registered) or (CompareText(Registered, Tip64) <> 0) then
+    RegisterServer(True, Tip64, False);
 end;

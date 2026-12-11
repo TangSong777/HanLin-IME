@@ -20,7 +20,15 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $src = Split-Path $root -Parent
 $repo = Split-Path $src -Parent
-$config = (Get-Item -LiteralPath $(if ($RimeSourceDir) { $RimeSourceDir } else { Join-Path $repo 'rime-config' })).FullName
+$publicConfig = (Get-Item -LiteralPath (Join-Path $repo 'rime-config')).FullName
+$config = if ($RimeSourceDir) { (Get-Item -LiteralPath $RimeSourceDir).FullName } else { $publicConfig }
+if ($config -ine $publicConfig -or (Get-Item -LiteralPath $publicConfig -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    throw '安装包只使用仓库的公开 rime-config。用户词库和配置通过应用内同步恢复。'
+}
+$publicPhrases = Join-Path $config 'custom_phrase.txt'
+if (Get-Content -LiteralPath $publicPhrases -Encoding utf8 | Where-Object { $_ -match '^\s*[^#;\s]' } | Select-Object -First 1) {
+    throw '公开短语模板只能包含注释和空行。请将个人短语保留在用户目录。'
+}
 $installer = Join-Path $root 'HanLin.iss'
 . (Join-Path $src 'build-support\HanLinBuild.ps1')
 $packageVersion = if ($Version) { $Version } else { Get-HanLinVersion $installer }
@@ -80,7 +88,7 @@ foreach ($name in $resources) {
     Copy-PayloadFile (Join-Path $config $name) (Join-Path $data $name)
 }
 $mixedTokens = Join-Path $data 'mixed_tokens.dict.yaml'
-& (Join-Path $src 'build-support\gen-mixed-tokens.ps1') -CustomPhrase (Join-Path $config 'custom_phrase.txt') -Out $mixedTokens
+& (Join-Path $src 'build-support\gen-mixed-tokens.ps1') -CustomPhrase $publicPhrases -Out $mixedTokens
 $expected = [IO.File]::ReadAllText((Join-Path $config 'mixed_tokens.dict.yaml')).Replace("`r`n", "`n")
 if ([IO.File]::ReadAllText($mixedTokens).Replace("`r`n", "`n") -cne $expected) {
     throw 'mixed_tokens.dict.yaml 与英文白名单生成结果不同，请运行 gen-mixed-tokens.ps1 更新。'
