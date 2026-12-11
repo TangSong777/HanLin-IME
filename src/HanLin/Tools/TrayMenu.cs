@@ -1,10 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Windows;
-using System.Windows.Media;
 using Drawing = System.Drawing;
 using Drawing2D = System.Drawing.Drawing2D;
 using Forms = System.Windows.Forms;
@@ -58,11 +55,6 @@ namespace HanLin.Tools
             item.Click += (sender, args) => action();
             Items.Add(item);
             return item;
-        }
-
-        public void AddStatus(string text, string icon)
-        {
-            Items.Add(new TrayItem(text, imageSlot) { Tag = icon, Enabled = false });
         }
 
         public override Drawing.Size GetPreferredSize(Drawing.Size proposedSize)
@@ -319,51 +311,62 @@ namespace HanLin.Tools
             protected override void OnRenderItemImage(Forms.ToolStripItemImageRenderEventArgs e)
             {
                 var bounds = e.ImageRectangle;
-                var icon = e.Item.Tag as string;
-                string data;
-                if (icon == null || !Glyphs.TryGetValue(icon, out data) || bounds.Width <= 0 || bounds.Height <= 0)
-                    return;
+                if (bounds.Width <= 0 || bounds.Height <= 0) return;
                 float scale = Math.Min(bounds.Width, bounds.Height) / 16f;
                 float left = bounds.Left + bounds.Width / 2f - 7 * scale;
                 float top = bounds.Top + bounds.Height / 2f - 7 * scale;
-                Func<Point, Drawing.PointF> place = point =>
-                    new Drawing.PointF(left + (float)point.X * scale, top + (float)point.Y * scale);
                 using (var path = new Drawing2D.GraphicsPath())
+                using (var transform = new Drawing2D.Matrix(scale, 0, 0, scale, left, top))
+                using (var pen = new Drawing.Pen(Color("MutedBrush", ItemSystemColor(e.Item)), 1.25f * scale))
                 {
-                    foreach (var figure in Geometry.Parse(data).GetFlattenedPathGeometry().Figures)
-                    {
-                        var points = new List<Drawing.PointF> { place(figure.StartPoint) };
-                        foreach (var segment in figure.Segments)
-                        {
-                            var line = segment as LineSegment;
-                            var polyline = segment as PolyLineSegment;
-                            if (line != null) points.Add(place(line.Point));
-                            if (polyline != null)
-                                foreach (var point in polyline.Points) points.Add(place(point));
-                        }
-                        if (points.Count < 2) continue;
-                        path.StartFigure();
-                        path.AddLines(points.ToArray());
-                        if (figure.IsClosed) path.CloseFigure();
-                    }
-                    using (var pen = new Drawing.Pen(Color("MutedBrush", ItemSystemColor(e.Item)), 1.25f * scale))
-                    {
-                        pen.StartCap = pen.EndCap = Drawing2D.LineCap.Round;
-                        pen.LineJoin = Drawing2D.LineJoin.Round;
-                        e.Graphics.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
-                        e.Graphics.DrawPath(pen, path);
-                    }
+                    DrawGlyph(path, e.Item.Tag as string);
+                    if (path.PointCount == 0) return;
+                    path.Transform(transform);
+                    pen.StartCap = pen.EndCap = Drawing2D.LineCap.Round;
+                    pen.LineJoin = Drawing2D.LineJoin.Round;
+                    e.Graphics.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
+                    e.Graphics.DrawPath(pen, path);
                 }
             }
 
-            private static readonly Dictionary<string, string> Glyphs = new Dictionary<string, string>
+            // Match the series' 14 DIP glyphs without initializing WPF for a popup.
+            private static void DrawGlyph(Drawing2D.GraphicsPath path, string name)
             {
-                { "settings", "M 1,3.5 H 4 M 7,3.5 H 13 M 4,2 H 7 V 5 H 4 Z M 1,10.5 H 7 M 10,10.5 H 13 M 7,9 H 10 V 12 H 7 Z" },
-                { "file", "M 3,1.4 H 8.2 L 11,4.2 V 12.6 H 3 Z M 8.2,1.4 V 4.2 H 11 M 5.2,7 H 8.8 M 5.2,9.5 H 8.8" },
-                { "stats", "M 2,2 V 12 H 12 M 5,9 V 7 M 8,9 V 4 M 11,9 V 6" },
-                { "words", "M 2,2 H 11.5 V 11.5 H 3.5 Q 2,11.5 2,10 V 2 M 4.5,2 V 11.5 M 6.5,5 H 9.5 M 6.5,8 H 9.5" },
-                { "today", "M 12,7 A 5,5 0 1 1 2,7 A 5,5 0 1 1 12,7 M 7,4 V 7 L 9,8" },
-            };
+                switch (name)
+                {
+                    case "settings":
+                        Stroke(path, 1, 3.5f, 4, 3.5f);
+                        Stroke(path, 7, 3.5f, 13, 3.5f);
+                        path.AddRectangle(new Drawing.RectangleF(4, 2, 3, 3));
+                        Stroke(path, 1, 10.5f, 7, 10.5f);
+                        Stroke(path, 10, 10.5f, 13, 10.5f);
+                        path.AddRectangle(new Drawing.RectangleF(7, 9, 3, 3));
+                        break;
+                    case "stats":
+                        path.AddLine(2, 2, 2, 12);
+                        path.AddLine(2, 12, 12, 12);
+                        Stroke(path, 5, 9, 5, 7);
+                        Stroke(path, 8, 9, 8, 4);
+                        Stroke(path, 11, 9, 11, 6);
+                        break;
+                    case "words":
+                        path.AddLine(2, 2, 11.5f, 2);
+                        path.AddLine(11.5f, 2, 11.5f, 11.5f);
+                        path.AddLine(11.5f, 11.5f, 3.5f, 11.5f);
+                        path.AddBezier(3.5f, 11.5f, 2.5f, 11.5f, 2, 11, 2, 10);
+                        path.CloseFigure();
+                        Stroke(path, 4.5f, 2, 4.5f, 11.5f);
+                        Stroke(path, 6.5f, 5, 9.5f, 5);
+                        Stroke(path, 6.5f, 8, 9.5f, 8);
+                        break;
+                }
+            }
+
+            private static void Stroke(Drawing2D.GraphicsPath path, float x1, float y1, float x2, float y2)
+            {
+                path.StartFigure();
+                path.AddLine(x1, y1, x2, y2);
+            }
 
             protected override void OnRenderSeparator(Forms.ToolStripSeparatorRenderEventArgs e)
             {

@@ -11,14 +11,16 @@ namespace HanLin.Tools
     {
         internal const int WindowStroke = 2;
         internal const int WindowRadius = 11;
+        internal static bool AnimationsEnabled = true;
+        private const uint GetClientAreaAnimation = 0x1042;
+        private const uint GetUiEffects = 0x103E;
 
         internal static bool MotionEnabled
         {
             get
             {
-                return !SystemInformation.HighContrast &&
-                    System.Windows.SystemParameters.ClientAreaAnimation &&
-                    System.Windows.SystemParameters.UIEffects;
+                return AnimationsEnabled && !SystemInformation.HighContrast &&
+                    ReadSystemEffect(GetClientAreaAnimation) && ReadSystemEffect(GetUiEffects);
             }
         }
 
@@ -41,17 +43,36 @@ namespace HanLin.Tools
         internal static readonly Color Press = ColorFor("#F5D1CF", SystemColors.Highlight);
         internal static readonly Color Header = ColorFor("#FAE8E6", SystemColors.Window);
         internal static readonly Color Alert = ColorFor("#93444D", SystemColors.WindowText);
-        internal static readonly Font Body = new Font("Microsoft YaHei UI", 10);
-        internal static readonly Font Small = new Font("Microsoft YaHei UI", 9);
-        internal static readonly Font Heading = HeadingFont();
-        internal static readonly Font Metric = new Font("Microsoft YaHei UI", 24, FontStyle.Bold);
+        internal static Font Body { get { return Fonts.Body; } }
+        internal static Font Small { get { return Fonts.Small; } }
+        internal static Font Heading { get { return Fonts.Heading; } }
+        internal static Font Section { get { return Fonts.Section; } }
+        internal static Font Metric { get { return Fonts.Metric; } }
+
+        private static class Fonts
+        {
+            internal static readonly Font Body = new Font("Microsoft YaHei UI", 10);
+            internal static readonly Font Small = new Font("Microsoft YaHei UI", 9);
+            internal static readonly Font Heading = HeadingFont(Body);
+            internal static readonly Font Section = new Font(Body.FontFamily, 11.25f, FontStyle.Bold);
+            internal static readonly Font Metric = new Font("Microsoft YaHei UI", 24, FontStyle.Bold);
+        }
+
+        private static bool ReadSystemEffect(uint action)
+        {
+            int enabled;
+            return SystemParametersInfoW(action, 0, out enabled, 0) && enabled != 0;
+        }
+
+        [DllImport("user32.dll", ExactSpelling = true)]
+        private static extern bool SystemParametersInfoW(uint action, uint parameter, out int value, uint flags);
 
         private static Color ColorFor(string hex, Color highContrast)
         {
             return SystemInformation.HighContrast ? highContrast : ColorTranslator.FromHtml(hex);
         }
 
-        private static Font HeadingFont()
+        private static Font HeadingFont(Font body)
         {
             foreach (var name in new[] { "MF YueHei (Noncommercial)", "造字工房悦黑（非商用）",
                                        "MF YueHei (Noncommercial) Regular", "造字工房悦黑（非商用）常规体" })
@@ -60,7 +81,7 @@ namespace HanLin.Tools
                 if (string.Equals(face.FontFamily.Name, name, StringComparison.OrdinalIgnoreCase)) return face;
                 face.Dispose();
             }
-            return new Font(Body.FontFamily, 13.5f, FontStyle.Bold);
+            return new Font(body.FontFamily, 13.5f, FontStyle.Bold);
         }
 
         internal static int Scale(int dip, int dpi) { return (int)Math.Round(dip * (double)dpi / 96); }
@@ -186,6 +207,7 @@ namespace HanLin.Tools
     {
         private readonly bool primary;
         private readonly Action glyph;
+        private readonly bool titleClose;
         private bool hover;
         private bool pressed;
         private float hoverAmount;
@@ -193,10 +215,11 @@ namespace HanLin.Tools
         private Stopwatch hoverClock;
         private Timer hoverTimer;
 
-        internal InkButton(string text, bool primary = false, Action glyph = Action.None)
+        internal InkButton(string text, bool primary = false, Action glyph = Action.None, bool titleClose = false)
         {
             this.primary = primary;
             this.glyph = glyph;
+            this.titleClose = titleClose;
             Text = text;
             AccessibleName = text;
             Font = glyph == Action.None ? Theme.Body : Theme.Small;
@@ -285,7 +308,18 @@ namespace HanLin.Tools
             using (var stroke = new Pen(Focused ? Theme.Alert : Theme.Edge))
             {
                 graphics.FillPath(fill, path);
-                if (Focused || (!primary && !menu && Enabled)) graphics.DrawPath(stroke, path);
+                if (Focused || (!primary && !menu && !titleClose && Enabled)) graphics.DrawPath(stroke, path);
+            }
+            if (titleClose)
+            {
+                float x = bounds.Left + bounds.Width / 2f, y = bounds.Top + bounds.Height / 2f;
+                float arm = 5f * DeviceDpi / 96f;
+                using (var pen = new Pen(ink, 1.25f * DeviceDpi / 96f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    graphics.DrawLine(pen, x - arm, y - arm, x + arm, y + arm);
+                    graphics.DrawLine(pen, x + arm, y - arm, x - arm, y + arm);
+                }
+                return;
             }
             if (menu)
             {
@@ -323,13 +357,6 @@ namespace HanLin.Tools
                     graphics.DrawLine(pen, 7, 10, 7, 3);
                     graphics.DrawLine(pen, 10, 10, 10, 5);
                 }
-                else if (glyph == Action.Data)
-                {
-                    graphics.DrawPolygon(pen, new[] {
-                        new Point(1, 11), new Point(1, 3), new Point(6, 3),
-                        new Point(8, 5), new Point(13, 5), new Point(13, 11)
-                    });
-                }
                 else if (glyph == Action.Settings)
                 {
                     graphics.DrawEllipse(pen, 3, 3, 8, 8);
@@ -357,6 +384,7 @@ namespace HanLin.Tools
         protected readonly HoverTips Tips;
         private readonly int cornerRadius;
         private readonly FrameKind kind;
+        private ToolWindowOutline outline;
 
         internal HanLinForm(string caption, Size size, FrameKind kind = FrameKind.Window)
         {
@@ -365,7 +393,7 @@ namespace HanLin.Tools
             cornerRadius = kind == FrameKind.Popup ? 8 : kind == FrameKind.Dialog ? 12 : Theme.WindowRadius;
             Text = caption;
             Font = Theme.Body;
-            BackColor = Theme.Paper;
+            BackColor = frameColor;
             ForeColor = Theme.Ink;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -376,7 +404,7 @@ namespace HanLin.Tools
             ClientSize = size;
             Padding = new Padding(frameInset);
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            Body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(popup ? 9 : 16) };
+            Body = new Panel { BackColor = Theme.Paper, Dock = DockStyle.Fill, Padding = new Padding(popup ? 9 : 16) };
             Controls.Add(Body);
             if (!popup)
             {
@@ -393,7 +421,10 @@ namespace HanLin.Tools
                     Width = 26, Height = 26, SizeMode = PictureBoxSizeMode.Zoom, Margin = Padding.Empty
                 };
                 var label = Theme.Label(caption, Theme.Heading);
-                var close = new InkButton("×") { AccessibleName = "关闭", DialogResult = DialogResult.Cancel };
+                var close = new InkButton("×", titleClose: true) {
+                    AccessibleName = "关闭", DialogResult = DialogResult.Cancel, Dock = DockStyle.None,
+                    Anchor = AnchorStyles.Right, Size = new Size(32, 26), Margin = Padding.Empty, Cursor = Cursors.Arrow
+                };
                 Tips.Add(close, "关闭（Esc）");
                 close.Click += (sender, args) => Close();
                 label.MouseDown += DragWindow;
@@ -426,92 +457,58 @@ namespace HanLin.Tools
             get { return kind == FrameKind.Window ? Theme.WindowEdge : kind == FrameKind.Dialog ? Theme.Line : Theme.Edge; }
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            outline = new ToolWindowOutline(Handle, cornerRadius, frameInset, frameColor);
+            UpdateOutline();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (outline != null) outline.Dispose();
+            outline = null;
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            UpdateOutline();
+        }
+
+        protected override void OnLocationChanged(EventArgs e)
+        {
+            base.OnLocationChanged(e);
+            UpdateOutline();
+        }
+
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
-            UpdateClip();
-        }
-
-        protected override void OnLayout(LayoutEventArgs e)
-        {
-            base.OnLayout(e);
-            UpdateChildClip();
+            UpdateOutline();
         }
 
         protected override void OnDpiChanged(DpiChangedEventArgs e)
         {
             base.OnDpiChanged(e);
-            UpdateClip();
-            UpdateChildClip();
+            UpdateOutline();
         }
 
-        /// <summary>
-        /// 无边框窗口的外框是画在 Form 上的，子控件是矩形，圆角处的弧线会被子控件盖住。
-        /// 这里按内圆角把直接子控件裁成圆角形状，描边在四个角才完整（与 Notes 的 rounded_mask 同一方案）。
-        /// </summary>
-        private void UpdateChildClip()
+        private void UpdateOutline()
         {
-            if (cornerRadius <= 0 || ClientSize.Width < 8 || ClientSize.Height < 8) return;
-            float scale = DeviceDpi / 96f;
-            float stroke = frameInset;
-            float radius = Math.Max(0f, cornerRadius * scale - stroke);
-            var inner = RectangleF.Inflate(ClientRectangle, -stroke, -stroke);
-            if (inner.Width <= 2 || inner.Height <= 2) return;
-            using (var rounded = Theme.Rounded(inner, radius))
+            if (outline == null) return;
+            if (!Visible || WindowState == FormWindowState.Minimized || ClientSize.Width < 4 || ClientSize.Height < 4)
             {
-                foreach (Control child in Controls)
-                {
-                    if (child == null || child.IsDisposed) continue;
-                    using (var path = (GraphicsPath)rounded.Clone())
-                    using (var shift = new Matrix(1f, 0f, 0f, 1f, -child.Left, -child.Top))
-                    {
-                        path.Transform(shift);
-                        var region = new Region(path);
-                        region.Intersect(new RectangleF(0f, 0f, child.Width, child.Height));
-                        var old = child.Region;
-                        child.Region = region;
-                        if (old != null) old.Dispose();
-                    }
-                }
+                outline.Hide();
+                return;
             }
-        }
-
-        private void UpdateClip()
-        {
-            if (cornerRadius == 0 || ClientSize.Width < 4 || ClientSize.Height < 4) return;
-            using (var curve = Theme.Rounded(ClientRectangle, cornerRadius * (DeviceDpi / 96f)))
-            {
-                var old = Region;
-                Region = new Region(curve);
-                if (old != null) old.Dispose();
-            }
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            float scale = DeviceDpi / 96f;
-            float stroke = frameInset * scale;
-            if (ClientSize.Width <= 2 * stroke || ClientSize.Height <= 2 * stroke) return;
-            float radius = cornerRadius * scale;
-            var mode = e.Graphics.SmoothingMode;
-            var offset = e.Graphics.PixelOffsetMode;
-            // 描边不做抗锯齿：直线边本就是像素对齐的 2 DIP 实心；圆角走 AA 时 2 DIP 环在 45° 只剩约 1.5 DIP 实色，
-            // 看上去比四边细。关掉 AA 后四角与四边一样是足 2 DIP 实心，也和子控件 Region 的像素裁剪边缘一致。
-            e.Graphics.SmoothingMode = SmoothingMode.None;
-            e.Graphics.PixelOffsetMode = PixelOffsetMode.None;
-            // 两遍填充（与 Notes paintEvent 一致）：先填外圆角矩形作描边，再填内圆角矩形作纸面。
-            float innerRadius = Math.Max(0f, radius - stroke);
-            using (var outer = Theme.Rounded(ClientRectangle, radius))
-            using (var inner = Theme.Rounded(RectangleF.Inflate(ClientRectangle, -stroke, -stroke), innerRadius))
-            using (var border = new SolidBrush(frameColor))
-            using (var surface = new SolidBrush(Theme.Paper))
-            {
-                e.Graphics.FillPath(border, outer);
-                e.Graphics.FillPath(surface, inner);
-            }
-            e.Graphics.PixelOffsetMode = offset;
-            e.Graphics.SmoothingMode = mode;
+            Padding = new Padding((int)Math.Floor(frameInset * (DeviceDpi / 96f)));
+            var surface = outline.Align(RectangleToScreen(ClientRectangle), DeviceDpi);
+            if (surface == null) return;
+            var old = Region;
+            Region = surface;
+            if (old != null) old.Dispose();
         }
 
         private sealed class TitleStrip : TableLayoutPanel

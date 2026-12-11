@@ -5,6 +5,97 @@ using System.Windows.Forms;
 
 namespace HanLin.Tools
 {
+    internal sealed class SettingsCard : Panel
+    {
+        internal readonly int LayoutHeight;
+
+        internal SettingsCard(string title, int contentHeight, Control content)
+        {
+            Dock = DockStyle.Fill;
+            BackColor = Theme.Workspace;
+            Padding = new Padding(14, 10, 14, 12);
+            Height = LayoutHeight = contentHeight + 26 + Padding.Vertical;
+            SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
+            var layout = Theme.Layout(1, 26, 0);
+            layout.BackColor = Theme.Paper;
+            layout.Controls.Add(Theme.Label(title, Theme.Section), 0, 0);
+            layout.Controls.Add(content, 0, 1);
+            Controls.Add(layout);
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            base.OnPaintBackground(e);
+            if (Width < 2 || Height < 2) return;
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Theme.Rounded(new RectangleF(.5f, .5f, Width - 1f, Height - 1f), Theme.Scale(8, DeviceDpi)))
+            using (var fill = new SolidBrush(Theme.Paper))
+            using (var edge = new Pen(Theme.Edge))
+            {
+                e.Graphics.FillPath(fill, path);
+                e.Graphics.DrawPath(edge, path);
+            }
+        }
+    }
+
+    internal sealed class SettingsCheck : CheckBox
+    {
+        private bool hover;
+
+        internal SettingsCheck(string label, bool value)
+        {
+            Text = AccessibleName = label;
+            Checked = value;
+            Dock = DockStyle.Fill;
+            Margin = Padding.Empty;
+            Font = Theme.Body;
+            FlatStyle = FlatStyle.Flat;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); Invalidate(); }
+        protected override void OnCheckedChanged(EventArgs e) { base.OnCheckedChanged(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Theme.Paper);
+            if (Width < 2 || Height < 2) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var row = new RectangleF(.5f, 1.5f, Width - 1, Math.Max(1, Height - 3));
+            using (var path = Theme.Rounded(row, Theme.Scale(5, DeviceDpi)))
+            using (var background = new SolidBrush(Theme.Tint))
+            using (var focus = new Pen(Theme.Alert))
+            {
+                if (hover) g.FillPath(background, path);
+                if (Focused) g.DrawPath(focus, path);
+            }
+            int size = Theme.Scale(16, DeviceDpi);
+            int x = Theme.Scale(7, DeviceDpi), y = (Height - size) / 2;
+            using (var box = Theme.Rounded(new Rectangle(x, y, size, size), Theme.Scale(4, DeviceDpi)))
+            using (var fill = new SolidBrush(Checked ? Theme.Accent : Theme.Paper))
+            using (var edge = new Pen(Checked ? Theme.Accent : Theme.Muted))
+            {
+                g.FillPath(fill, box);
+                g.DrawPath(edge, box);
+            }
+            if (Checked)
+            {
+                using (var mark = new Pen(Theme.AccentInk, Theme.Scale(2, DeviceDpi)) {
+                    StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
+                }) g.DrawLines(mark, new[] { new PointF(x + size * .24f, y + size * .52f),
+                    new PointF(x + size * .43f, y + size * .7f), new PointF(x + size * .77f, y + size * .32f) });
+            }
+            int left = x + size + Theme.Scale(8, DeviceDpi);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(left, 0, Math.Max(0, Width - left), Height), Theme.Ink,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+    }
+
     internal sealed class SettingsViewport : Panel
     {
         private readonly Panel clip = new Panel();

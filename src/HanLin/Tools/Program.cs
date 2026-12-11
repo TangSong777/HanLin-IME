@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Threading;
@@ -52,26 +51,18 @@ namespace HanLin.Tools
                     host.Deploy(revision);
                     return 0;
                 }
+                Theme.AnimationsEnabled = host.ReadUiPreferences().Animations;
                 if (anchor.HasValue)
                 {
                     bool first;
                     using (var instance = new Mutex(true, @"Local\HanLinTrayMenu", out first))
                     {
                         if (!first) return 0;
-                        action = ShowTrayMenu(host, anchor.Value);
+                        action = ShowTrayMenu(anchor.Value);
                     }
                 }
-                switch (action)
-                {
-                    case Action.Stats: new StatsWindow(host).ShowDialog(); break;
-                    case Action.Words: using (var window = new WordWindow(host)) Application.Run(window); break;
-                    case Action.Settings:
-                        var screen = Screen.FromPoint(anchor ?? Cursor.Position);
-                        using (var window = new SettingsWindow(host, screen)) Application.Run(window);
-                        break;
-                    case Action.CloudSync: using (var window = new SyncWindow(host)) Application.Run(window); break;
-                    case Action.Data: Process.Start(new ProcessStartInfo(host.DirectoryPath) { UseShellExecute = true }); break;
-                }
+                if (action == Action.None) return 0;
+                RunTool(action, host, anchor);
                 // Let a sync finish even when the user closes all tool windows.
                 host.WaitForCloudSync();
                 return 0;
@@ -84,10 +75,24 @@ namespace HanLin.Tools
             }
         }
 
-        private static Action ShowTrayMenu(HostActions host, Point anchor)
+        private static void RunTool(Action action, HostActions host, Point? anchor)
+        {
+            switch (action)
+            {
+                case Action.Stats: new StatsWindow(host).ShowDialog(); break;
+                case Action.Words: using (var window = new WordWindow(host)) Application.Run(window); break;
+                case Action.Settings:
+                    var screen = Screen.FromPoint(anchor ?? Cursor.Position);
+                    using (var window = new SettingsWindow(host, screen)) Application.Run(window);
+                    break;
+                case Action.CloudSync: using (var window = new SyncWindow(host)) Application.Run(window); break;
+            }
+        }
+
+        private static Action ShowTrayMenu(Point anchor)
         {
             Action choice = Action.None;
-            using (var menu = CreateTrayMenu(host, item => choice = item))
+            using (var menu = CreateTrayMenu(item => choice = item))
             using (var context = new ApplicationContext())
             {
                 // Show once the WinForms message loop owns popup keyboard and dismissal.
@@ -105,19 +110,12 @@ namespace HanLin.Tools
             }
         }
 
-        internal static TrayMenu CreateTrayMenu(HostActions host, System.Action<Action> select)
+        internal static TrayMenu CreateTrayMenu(System.Action<Action> select)
         {
-            string today;
-            try { today = host.Stats().Today.ToString("N0"); }
-            catch (IOException) { today = "读取失败"; }
-            catch (UnauthorizedAccessException) { today = "读取失败"; }
             var menu = new TrayMenu();
-            menu.AddStatus("今日打字  " + today, "today");
             menu.AddAction("打字统计", "stats", () => select(Action.Stats));
             menu.AddAction("词库管理", "words", () => select(Action.Words));
             menu.AddAction("设置…", "settings", () => select(Action.Settings));
-            menu.Items.Add(new ToolStripSeparator());
-            menu.AddAction("打开数据文件夹", "file", () => select(Action.Data));
             return menu;
         }
 

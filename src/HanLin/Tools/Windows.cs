@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 namespace HanLin.Tools
 {
-    internal enum Action { None, Stats, Words, Settings, Data, CloudSync }
+    internal enum Action { None, Stats, Words, Settings, CloudSync }
 
     internal sealed class WordWindow : HanLinForm
     {
@@ -311,76 +311,147 @@ namespace HanLin.Tools
 
     internal sealed class SettingsWindow : HanLinForm
     {
+        private readonly SettingsTabs tabs = new SettingsTabs { Dock = DockStyle.Fill, Margin = Padding.Empty };
+
         internal SettingsWindow(HostActions host, Screen screen = null) : base("设置", new Size(600, 454))
         {
             Text = "寒淋输入法 · 设置";
             var work = (screen ?? Screen.FromPoint(Cursor.Position)).WorkingArea;
             StartPosition = FormStartPosition.Manual;
             Location = work.Location;
-            Body.Padding = new Padding(20, 12, 20, 14);
-            var layout = Theme.Layout(1, 0, 12, 36);
-            var tabs = new SettingsTabs { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            layout.Controls.Add(tabs, 0, 0);
+            Body.Padding = Padding.Empty;
+            var layout = Theme.Layout(1, 0, 59);
+            var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Workspace,
+                Padding = new Padding(20, 12, 20, 0), Margin = Padding.Empty };
+            content.Controls.Add(tabs);
+            layout.Controls.Add(content, 0, 0);
+            var footerShell = Theme.Layout(1, 1, 1, 36);
+            footerShell.RowStyles[1].Height = 0;
+            footerShell.Padding = new Padding(20, 10, 20, 12);
+            footerShell.BackColor = Theme.Paper;
+            footerShell.Controls.Add(new Panel { Dock = DockStyle.Fill, BackColor = Theme.Line, Margin = Padding.Empty }, 0, 0);
             var saveError = Theme.Label("", Theme.Small, Theme.Alert);
             saveError.AccessibleRole = AccessibleRole.Alert;
+            saveError.AutoEllipsis = false;
             saveError.Visible = false;
-            layout.Controls.Add(saveError, 0, 1);
+            footerShell.Controls.Add(saveError, 0, 1);
+            var initial = host.ReadUiPreferences();
+            var draft = new UiPreferences {
+                FontPixels = initial.FontPixels, Animations = initial.Animations, StatsDays = initial.StatsDays
+            };
 
-            var general = AddSection(tabs, "常规", 24, 29, 44, 34, 0);
-            general.Controls.Add(Theme.Label("输入方案", Theme.Small, Theme.Muted), 0, 0);
-            general.Controls.Add(Theme.Label(host.SchemaName()), 0, 1);
+            SettingsCard schemeCard, statsCard;
+            var general = Group("输入方案", out schemeCard, 26, 38, 32);
+            general.Controls.Add(Theme.Label(host.SchemaName()), 0, 0);
             var generalActions = Theme.Layout(2, 0);
-            generalActions.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 152);
+            generalActions.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 150);
             generalActions.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
             Add(generalActions, 0, "编辑输入方案…", () => Edit(host, HostActions.SchemaPatch));
-            general.Controls.Add(generalActions, 0, 2);
-            general.Controls.Add(Theme.Label("保存文件后，在「词库管理」中执行「一键部署」。", Theme.Small, Theme.Muted), 0, 3);
+            general.Controls.Add(generalActions, 0, 1);
+            var deployHint = Theme.Label("保存文件后，在「词库管理」中执行「一键部署」。", Theme.Small, Theme.Muted);
+            deployHint.AutoEllipsis = false;
+            general.Controls.Add(deployHint, 0, 2);
+            var statistics = Group("打字统计", out statsCard, 24, 39);
+            statistics.Controls.Add(Theme.Label("默认查看范围", Theme.Small, Theme.Muted), 0, 0);
+            var ranges = Theme.Layout(3, 0);
+            foreach (int days in new[] { 7, 14, 30 })
+            {
+                int span = days;
+                var button = new InkButton(days + " 天") { Selected = draft.StatsDays == days };
+                button.AccessibleDescription = button.Selected ? "已选" : "";
+                button.Click += (sender, args) =>
+                {
+                    draft.StatsDays = span;
+                    foreach (InkButton choice in ranges.Controls)
+                    {
+                        choice.Selected = choice == button;
+                        choice.AccessibleDescription = choice.Selected ? "已选" : "";
+                        choice.Invalidate();
+                    }
+                };
+                ranges.Controls.Add(button);
+            }
+            statistics.Controls.Add(ranges, 0, 1);
+            AddSection(tabs, "常规", schemeCard, statsCard);
 
-            var appearance = AddSection(tabs, "外观", 30, 29, 29, 29, 34, 0);
-            appearance.Controls.Add(Theme.Label("候选窗", Theme.Heading), 0, 0);
+            SettingsCard candidateCard, motionCard;
+            var appearance = Group("候选窗", out candidateCard, 25, 24, 40, 30);
             var profileSkin = Path.Combine(host.DirectoryPath, "Skin", "skin.ini");
             var sharedSkin = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                 "HanLin", "Skin", "skin.ini");
             string skinName = File.Exists(profileSkin) ? "用户目录皮肤" :
                 File.Exists(sharedSkin) ? "系统共享皮肤" : "HanLin 暖白珊瑚";
-            appearance.Controls.Add(Theme.Label("主题 · " + skinName), 0, 1);
-            appearance.Controls.Add(Theme.Label("字体 · 宋体 / Arial"), 0, 2);
-            appearance.Controls.Add(Theme.Label("基准字号 · 16 px，随 Windows 显示缩放"), 0, 3);
-            appearance.Controls.Add(Theme.Label("已有本机皮肤会优先加载。", Theme.Small, Theme.Muted), 0, 4);
+            appearance.Controls.Add(Theme.Label("主题 · " + skinName), 0, 0);
+            appearance.Controls.Add(Theme.Label("字体 · 宋体 / Arial"), 0, 1);
+            var sizeRow = Theme.Layout(4, 0);
+            sizeRow.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
+            sizeRow.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 38);
+            sizeRow.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 56);
+            sizeRow.ColumnStyles[3] = new ColumnStyle(SizeType.Absolute, 38);
+            sizeRow.Controls.Add(Theme.Label("候选字号"), 0, 0);
+            var smaller = new InkButton("−") { AccessibleName = "减小候选字号" };
+            var larger = new InkButton("+") { AccessibleName = "增大候选字号" };
+            var size = Theme.Label(draft.FontPixels + " px");
+            size.TextAlign = ContentAlignment.MiddleCenter;
+            System.Action updateSize = () =>
+            {
+                size.Text = draft.FontPixels + " px";
+                smaller.Enabled = draft.FontPixels > 12;
+                larger.Enabled = draft.FontPixels < 28;
+            };
+            smaller.Click += (sender, args) => { draft.FontPixels = Math.Max(12, draft.FontPixels - 1); updateSize(); };
+            larger.Click += (sender, args) => { draft.FontPixels = Math.Min(28, draft.FontPixels + 1); updateSize(); };
+            sizeRow.Controls.Add(smaller, 1, 0);
+            sizeRow.Controls.Add(size, 2, 0);
+            sizeRow.Controls.Add(larger, 3, 0);
+            updateSize();
+            appearance.Controls.Add(sizeRow, 0, 2);
+            appearance.Controls.Add(Theme.Label("字号随显示缩放，保存后生效。", Theme.Small, Theme.Muted), 0, 3);
+            var motion = Group("显示效果", out motionCard, 32);
+            var animations = new SettingsCheck("启用界面动画", draft.Animations);
+            animations.CheckedChanged += (sender, args) => draft.Animations = animations.Checked;
+            motion.Controls.Add(animations, 0, 0);
+            AddSection(tabs, "外观", candidateCard, motionCard);
 
-            var data = AddSection(tabs, "数据", 24, 34, 44, 32, 42, 0);
-            data.Controls.Add(Theme.Label("数据文件夹", Theme.Small, Theme.Muted), 0, 0);
+            SettingsCard dataCard, syncCard;
+            var data = Group("数据文件夹", out dataCard, 34, 40, 30);
             var directory = Theme.Field("数据文件夹");
             directory.ReadOnly = true;
             directory.Text = host.DirectoryPath;
-            data.Controls.Add(directory, 0, 1);
-            var buttons = ActionRow(304, 50);
+            Tips.Add(directory, host.DirectoryPath);
+            data.Controls.Add(directory, 0, 0);
+            var buttons = Theme.Layout(2, 0);
             Add(buttons, 0, "打开数据文件夹", () => {
                 Directory.CreateDirectory(host.DirectoryPath);
                 using (Process.Start(new ProcessStartInfo(host.DirectoryPath) { UseShellExecute = true })) { }
             });
             Add(buttons, 1, "编辑进阶配置…", () => Edit(host, "hanlin.custom.yaml"));
-            data.Controls.Add(buttons, 0, 2);
-            data.Controls.Add(Theme.Label("这里保存用户词库、方案配置和本地打字统计。", Theme.Small, Theme.Muted), 0, 3);
-            var cloudRow = ActionRow(368, 41);
-            var cloud = new InkButton("云同步…");
-            cloud.Click += (sender, args) => { using (var window = new SyncWindow(host)) window.ShowDialog(this); };
-            cloudRow.Controls.Add(cloud, 0, 0);
-            bool initialAutoSync = host.AutoSyncEnabled;
-            bool autoSyncEnabled = initialAutoSync;
-            var autoSync = new InkButton(AutoSyncText(autoSyncEnabled));
-            autoSync.Click += (sender, args) =>
-            {
-                autoSyncEnabled = !autoSyncEnabled;
-                autoSync.Text = autoSync.AccessibleName = AutoSyncText(autoSyncEnabled);
-            };
-            cloudRow.Controls.Add(autoSync, 1, 0);
-            data.Controls.Add(cloudRow, 0, 4);
+            data.Controls.Add(buttons, 0, 1);
+            var dataHint = Theme.Label("保存用户词库、方案配置和本地打字统计。", Theme.Small, Theme.Muted);
+            dataHint.AutoEllipsis = false;
+            data.Controls.Add(dataHint, 0, 2);
 
-            var about = AddSection(tabs, "关于", 30, 26, 34, 0);
-            about.Controls.Add(Theme.Label("寒淋输入法", Theme.Heading), 0, 0);
-            about.Controls.Add(Theme.Label("版本 " + Application.ProductVersion, Theme.Small, Theme.Muted), 0, 1);
-            about.Controls.Add(Theme.Label("Ctrl+F   在词库管理中搜索词条"), 0, 2);
+            var sync = Group("云同步", out syncCard, 32, 28, 39);
+            bool initialAutoSync = host.AutoSyncEnabled;
+            var autoSync = new SettingsCheck("每天自动云同步", initialAutoSync);
+            sync.Controls.Add(autoSync, 0, 0);
+            sync.Controls.Add(Theme.Label("配对后生效。关闭后仍可手动同步。", Theme.Small, Theme.Muted), 0, 1);
+            var cloudRow = Theme.Layout(2, 0);
+            cloudRow.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 116);
+            cloudRow.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
+            var cloud = new InkButton("云同步…");
+            cloud.Click += (sender, args) => { using (var window = new SyncWindow(host, this)) window.ShowDialog(this); };
+            cloudRow.Controls.Add(cloud, 0, 0);
+            sync.Controls.Add(cloudRow, 0, 2);
+            AddSection(tabs, "数据", dataCard, syncCard);
+
+            SettingsCard aboutCard, shortcutCard;
+            var about = Group("寒淋输入法", out aboutCard, 26);
+            var version = typeof(SettingsWindow).Assembly.GetName().Version.ToString(3);
+            about.Controls.Add(Theme.Label("版本 " + version, Theme.Small, Theme.Muted), 0, 0);
+            var shortcuts = Group("快捷键", out shortcutCard, 30);
+            shortcuts.Controls.Add(Theme.Label("Ctrl+F   在词库管理中搜索词条"), 0, 0);
+            AddSection(tabs, "关于", aboutCard, shortcutCard);
 
             var footer = Theme.Layout(4, 0);
             footer.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
@@ -394,22 +465,26 @@ namespace HanLin.Tools
             {
                 try
                 {
-                    if (autoSyncEnabled != initialAutoSync && autoSyncEnabled != host.AutoSyncEnabled)
-                        host.SetAutoSync(autoSyncEnabled);
+                    host.SaveUiPreferences(initial, draft, initialAutoSync, autoSync.Checked);
                     Close();
                 }
                 catch (Exception error)
                 {
-                    if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
-                    saveError.Text = "无法保存自动同步设置。请检查数据文件夹的权限或占用，再试一次。";
-                    layout.RowStyles[1].Height = Theme.Scale(36, DeviceDpi);
+                    if (!(error is IOException) && !(error is UnauthorizedAccessException) &&
+                        !(error is InvalidOperationException)) throw;
+                    saveError.Text = "无法保存设置。请检查数据文件夹的权限或占用，再试一次。";
+                    Tips.Add(saveError, error.Message);
+                    footerShell.RowStyles[1].Height = Theme.Scale(38, DeviceDpi);
+                    layout.RowStyles[1].Height = Theme.Scale(97, DeviceDpi);
                     saveError.Visible = true;
                 }
             };
             AcceptButton = save;
+            CancelButton = cancel;
             footer.Controls.Add(cancel, 1, 0);
             footer.Controls.Add(save, 3, 0);
-            layout.Controls.Add(footer, 0, 2);
+            footerShell.Controls.Add(footer, 0, 2);
+            layout.Controls.Add(footerShell, 0, 1);
             Body.Controls.Add(layout);
             Load += (sender, args) =>
             {
@@ -422,27 +497,33 @@ namespace HanLin.Tools
             Shown += (sender, args) => tabs.FocusCurrentTab();
         }
 
-        private static TableLayoutPanel ActionRow(int maxWidth, int firstPercent)
+        protected override bool ProcessCmdKey(ref Message msg, Keys key)
         {
-            var row = Theme.Layout(2, 0);
-            row.MaximumSize = new Size(maxWidth, 0);
-            row.ColumnStyles[0].Width = firstPercent;
-            row.ColumnStyles[1].Width = 100 - firstPercent;
-            return row;
+            if (key != (Keys.Control | Keys.Tab) && key != (Keys.Control | Keys.Shift | Keys.Tab))
+                return base.ProcessCmdKey(ref msg, key);
+            return tabs.SelectAdjacent((key & Keys.Shift) != 0 ? -1 : 1);
         }
 
-        private static string AutoSyncText(bool enabled)
+        private static TableLayoutPanel Group(string name, out SettingsCard card, params float[] rows)
         {
-            return enabled ? "每日自动同步：开启" : "每日自动同步：关闭";
+            var content = Theme.Layout(1, rows);
+            card = new SettingsCard(name, (int)rows.Sum(), content);
+            return content;
         }
 
-        private static TableLayoutPanel AddSection(SettingsTabs tabs, string title, params float[] rows)
+        private static void AddSection(SettingsTabs tabs, string title, params SettingsCard[] cards)
         {
+            var rows = cards.Select(card => (float)card.LayoutHeight + 10).ToArray();
             var fields = Theme.Layout(1, rows);
-            fields.Padding = new Padding(0, 16, 4, 8);
+            fields.BackColor = Theme.Workspace;
+            fields.Padding = new Padding(0, 12, 4, 2);
             fields.Height = (int)rows.Sum() + fields.Padding.Vertical;
-            tabs.AddPage(title, new SettingsViewport(fields));
-            return fields;
+            for (int i = 0; i < cards.Length; ++i)
+            {
+                cards[i].Margin = new Padding(0, 0, 0, 10);
+                fields.Controls.Add(cards[i], 0, i);
+            }
+            tabs.AddPage(title, new SettingsViewport(fields) { BackColor = Theme.Workspace });
         }
 
         private void Add(TableLayoutPanel row, int column, string title, System.Action action)
@@ -469,14 +550,14 @@ namespace HanLin.Tools
         {
             private readonly FlowLayoutPanel bar = new FlowLayoutPanel {
                 Dock = DockStyle.Top, Height = 37, WrapContents = false,
-                BackColor = Theme.Paper, AccessibleName = "设置分类", AccessibleRole = AccessibleRole.PageTabList
+                BackColor = Theme.Workspace, AccessibleName = "设置分类", AccessibleRole = AccessibleRole.PageTabList
             };
-            private readonly Panel pages = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Paper };
+            private readonly Panel pages = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Workspace };
 
             internal SettingsTabs()
             {
                 Controls.Add(pages);
-                Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Line });
+                Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Edge });
                 Controls.Add(bar);
                 bar.SizeChanged += (sender, args) => FitTabWidths();
             }
@@ -510,6 +591,17 @@ namespace HanLin.Tools
                 var tab = bar.Controls.OfType<SettingTab>().FirstOrDefault(item => item.Checked);
                 if (tab != null) tab.Focus();
             }
+
+            internal bool SelectAdjacent(int step)
+            {
+                var choices = bar.Controls.OfType<SettingTab>().ToArray();
+                if (choices.Length == 0) return false;
+                int current = Array.FindIndex(choices, tab => tab.Checked);
+                var next = choices[(current + choices.Length + step) % choices.Length];
+                next.Checked = true;
+                next.Focus();
+                return true;
+            }
         }
 
         private sealed class SettingTab : RadioButton
@@ -538,12 +630,12 @@ namespace HanLin.Tools
             protected override void OnPaint(PaintEventArgs e)
             {
                 var graphics = e.Graphics;
-                graphics.Clear(Theme.Paper);
+                graphics.Clear(Theme.Workspace);
                 var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
                 if (bounds.Width <= 0 || bounds.Height <= 0) return;
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var chip = Theme.Rounded(bounds, Theme.Scale(7, DeviceDpi)))
-                using (var fill = new SolidBrush(Checked ? Theme.Tint : hover ? Theme.Hover : Theme.Paper))
+                using (var fill = new SolidBrush(Checked ? Theme.Tint : hover ? Theme.Hover : Theme.Workspace))
                 using (var focus = new Pen(Theme.Alert))
                 {
                     graphics.FillPath(fill, chip);
@@ -570,7 +662,8 @@ namespace HanLin.Tools
 
         private static DialogResult Display(Form owner, string title, string text, string action, bool cancel)
         {
-            using (var window = new HanLinForm(title, new Size(468, 255), FrameKind.Dialog) { ShowInTaskbar = false })
+            var frame = owner is SettingsWindow || owner is SyncWindow ? FrameKind.Window : FrameKind.Dialog;
+            using (var window = new HanLinForm(title, new Size(468, 255), frame) { ShowInTaskbar = false })
             {
                 window.StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
                 var message = Theme.Label(text);

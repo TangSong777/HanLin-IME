@@ -28,6 +28,7 @@ namespace HanLin.Tools
         internal StatsWindow(HostActions host)
         {
             this.host = host;
+            range = host.ReadUiPreferences().StatsDays;
             Title = "打字统计";
             Width = 700;
             Height = 610;
@@ -53,9 +54,16 @@ namespace HanLin.Tools
             using (var layout = typeof(StatsWindow).Assembly.GetManifestResourceStream("HanLin.Tools.StatsWindow.xaml"))
                 frame = (FrameworkElement)XamlReader.Load(layout);
             var edge = (Border)frame;
-            edge.CornerRadius = new CornerRadius(Theme.WindowRadius);
+            edge.Padding = new Thickness(Theme.WindowStroke);
+            edge.UseLayoutRounding = false;
+            edge.SnapsToDevicePixels = false;
+            edge.SizeChanged += (sender, e) => DrawFrame(edge, VisualTreeHelper.GetDpi(edge));
+            DpiChanged += (sender, e) => DrawFrame(edge, e.NewDpi);
             var interior = (FrameworkElement)frame.FindName("Interior");
-            interior.Margin = new Thickness(Theme.WindowStroke);
+            double radius = Theme.WindowRadius - Theme.WindowStroke;
+            var clip = new RectangleGeometry { RadiusX = radius, RadiusY = radius };
+            interior.Clip = clip;
+            interior.SizeChanged += (sender, e) => clip.Rect = new Rect(new Point(), e.NewSize);
             RenderOptions.SetClearTypeHint(interior, ClearTypeHint.Enabled);
             Content = frame;
 
@@ -84,8 +92,25 @@ namespace HanLin.Tools
                 ranges[i] = button;
             }
             ((Button)frame.FindName("Refresh")).Click += (sender, e) => Reload();
-            ContentRendered += (sender, e) => ranges[1].Focus();
+            ContentRendered += (sender, e) => ranges[Array.IndexOf(days, range)].Focus();
             Reload();
+        }
+
+        private static void DrawFrame(Border edge, DpiScale dpi)
+        {
+            int width = (int)Math.Round(edge.ActualWidth * dpi.DpiScaleX);
+            int height = (int)Math.Round(edge.ActualHeight * dpi.DpiScaleY);
+            if (width <= 0 || height <= 0) return;
+            System.Drawing.Region unused;
+            var pixels = ToolWindowOutline.Render(new System.Drawing.Size(width, height),
+                (float)(Theme.WindowRadius * dpi.DpiScaleX), 0, Theme.WindowEdge, true, out unused);
+            var image = BitmapSource.Create(width, height, dpi.PixelsPerInchX, dpi.PixelsPerInchY,
+                PixelFormats.Pbgra32, null, pixels, width * 4);
+            image.Freeze();
+            var brush = new ImageBrush(image);
+            RenderOptions.SetBitmapScalingMode(brush, BitmapScalingMode.NearestNeighbor);
+            brush.Freeze();
+            edge.Background = brush;
         }
 
         private void LoadPalette()
@@ -95,7 +120,6 @@ namespace HanLin.Tools
             AddBrush("SecondaryPaper", Theme.SecondaryPaper);
             AddBrush("ScrollThumb", Theme.ScrollThumb);
             AddBrush("ScrollThumbHover", Theme.ScrollThumbHover);
-            AddBrush("WindowEdge", Theme.WindowEdge);
             AddBrush("Edge", Theme.Edge);
             AddBrush("Line", Theme.Line);
             AddBrush("Ink", Theme.Ink);

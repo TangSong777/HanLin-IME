@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Text;
 using System.Web.Script.Serialization;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
 namespace HanLin.Tools
@@ -73,6 +74,58 @@ namespace HanLin.Tools
         private string AutoSyncFlag { get { return Path.Combine(DirectoryPath, ".hanlin-auto-sync-off"); } }
 
         internal bool AutoSyncEnabled { get { return !File.Exists(AutoSyncFlag); } }
+
+        internal UiPreferences ReadUiPreferences() { return UiPreferences.Read(DirectoryPath); }
+
+        internal void SaveUiPreferences(UiPreferences initial, UiPreferences draft, bool initialAutoSync, bool autoSync)
+        {
+            Words.Locked(() =>
+            {
+                // Merge only fields edited in this dialog with the latest on-disk values.
+                var current = ReadUiPreferences();
+                if (draft.FontPixels != initial.FontPixels) current.FontPixels = draft.FontPixels;
+                if (draft.Animations != initial.Animations) current.Animations = draft.Animations;
+                if (draft.StatsDays != initial.StatsDays) current.StatsDays = draft.StatsDays;
+                string path = Path.Combine(DirectoryPath, UiPreferences.FileName);
+                byte[] before = File.Exists(path) ? File.ReadAllBytes(path) : null;
+                byte[] after = current.Encode();
+                bool changed = before == null || !before.SequenceEqual(after);
+                if (changed) WordStore.Write(path, after);
+                try
+                {
+                    if (autoSync != initialAutoSync && autoSync != AutoSyncEnabled) SetAutoSync(autoSync);
+                }
+                catch (Exception failure)
+                {
+                    if (changed)
+                    {
+                        try
+                        {
+                            if (before == null) File.Delete(path);
+                            else WordStore.Write(path, before);
+                        }
+                        catch (Exception rollback)
+                        {
+                            throw new IOException("设置保存失败，外观设置恢复也未完成。" + rollback.Message, failure);
+                        }
+                    }
+                    throw;
+                }
+                Theme.AnimationsEnabled = current.Animations;
+                return true;
+            });
+            if (liveProfile)
+            {
+                var window = FindWindow("HanLinEngineHost", null);
+                if (window != IntPtr.Zero) PostMessage(window, 0x8003, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string className, string title);
+
+        [DllImport("user32.dll")]
+        private static extern bool PostMessage(IntPtr window, uint message, IntPtr word, IntPtr data);
 
         internal void SetAutoSync(bool enabled)
         {

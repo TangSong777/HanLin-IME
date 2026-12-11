@@ -244,6 +244,20 @@ function Assert-Https {
   $script:Server = $uri.GetLeftPart([UriPartial]::Authority)
 }
 
+function Test-TransientNetworkError([Exception]$Exception) {
+  for ($cause = $Exception; $null -ne $cause; $cause = $cause.InnerException) {
+    if ($cause -is [Security.Authentication.AuthenticationException]) { return $false }
+    if ($cause -is [Net.Http.HttpRequestException] -and $cause.PSObject.Properties['HttpRequestError']) {
+      $kind = [string]$cause.HttpRequestError
+      if ($kind -eq 'SecureConnectionError') { return $false }
+      if ($kind -in 'ConnectionError','ResponseEnded','NameResolutionError') { return $true }
+    }
+    if ($cause -is [TimeoutException] -or $cause -is [OperationCanceledException] -or
+        $cause -is [Net.Sockets.SocketException]) { return $true }
+  }
+  return $false
+}
+
 function Invoke-Api {
   param(
     [string]$Method,
@@ -255,7 +269,7 @@ function Invoke-Api {
   )
   Assert-Https
   $uri = $script:Server + $Path
-  $headers = @{ 'Accept' = 'application/json' }
+  $headers = @{ 'Accept' = 'application/json'; 'Cache-Control' = 'no-store' }
   if (-not $NoAuth) {
     $bound = Get-State
     if (-not $bound -or [string]$bound.server -cne $script:Server) {
@@ -280,10 +294,47 @@ function Invoke-Api {
   if ($InFile) { $params['InFile'] = $InFile; $params['ContentType'] = 'application/octet-stream' }
   # -OutFile 本身不返回对象（$null），-PassThru 让调用方仍能拿到 StatusCode 做错误判断。
   if ($OutFile) { $params['OutFile'] = $OutFile; $params['PassThru'] = $true }
-  return Invoke-WebRequest @params
+  $scope = "/v1/apps/$($script:App)"
+  $replayable = $Method -eq 'GET' -or
+    ($Method -eq 'PUT' -and $InFile -and $Path -cmatch "^$scope/blobs/[0-9a-f]{64}$") -or
+    ($Method -eq 'POST' -and $Path -ceq "$scope/commits" -and $Body -is [Collections.IDictionary] -and
+      [string]$Body['opId'] -cmatch '^[0-9a-f]{64}$')
+  $elapsed = [Diagnostics.Stopwatch]::StartNew()
+  for ($attempt = 0; ; $attempt++) {
+    $response = $null
+    $failure = $null
+    try {
+      $response = Invoke-WebRequest @params
+      if ([int]$response.StatusCode -notin 408,429,500,502,503,504) { return $response }
+    } catch {
+      if (-not $replayable -or $attempt -ge 2 -or $elapsed.Elapsed.TotalSeconds -ge 15 -or
+          -not (Test-TransientNetworkError $_.Exception)) { throw }
+      $failure = $_
+    }
+    # Only retry early connection failures and short outages. A timed-out transfer
+    # must return control to the caller instead of repeating a long wait.
+    if (-not $replayable -or $attempt -ge 2) { return $response }
+    $delay = (500 * (1 -shl $attempt)) + (Get-Random -Minimum 0 -Maximum 250)
+    if ($response -and $response.Headers.ContainsKey('Retry-After')) {
+      $retryAfter = 0
+      $value = [string](@($response.Headers['Retry-After'])[0])
+      if ([int]::TryParse($value, [ref]$retryAfter) -and $retryAfter -gt 0) {
+        if ($retryAfter -gt 10) { return $response }
+        $delay = [Math]::Max($delay, $retryAfter * 1000)
+      }
+    }
+    if ($elapsed.Elapsed.TotalMilliseconds + $delay -ge 15000) {
+      if ($failure) { throw $failure }
+      return $response
+    }
+    Start-Sleep -Milliseconds $delay
+  }
 }
 
 function Get-ErrorCode($Response) {
+  if ([int]$Response.StatusCode -eq 401 -and [string]$Response.Content -notmatch 'totp_|bad_code') {
+    return '设备授权已失效，请重新配对。'
+  }
   try {
     $body = $Response.Content | ConvertFrom-Json
     if ($body.error) { return [string]$body.error }
@@ -295,18 +346,47 @@ function Get-RemoteHead {
   $resp = Invoke-Api -Method GET -Path "/v1/apps/$($script:App)/commits/latest"
   if ([int]$resp.StatusCode -eq 404) { return $null }
   if ([int]$resp.StatusCode -ne 200) { Fail ("读取远端最新版本失败：" + (Get-ErrorCode $resp)) }
-  return ($resp.Content | ConvertFrom-Json)
+  $head = $resp.Content | ConvertFrom-Json -AsHashtable
+  if ($head -isnot [Collections.IDictionary] -or [string]$head['id'] -cnotmatch '^[0-9a-f]{16,64}$') {
+    Fail '服务端返回了无效的最新版本编号。'
+  }
+  return [pscustomobject]$head
 }
 
 function Get-RemoteCommit([string]$Id) {
-  if ($Id -notmatch '^[0-9a-f]{16,64}$') { Fail '无效的云端版本编号。' }
+  if ($Id -cnotmatch '^[0-9a-f]{16,64}$') { Fail '无效的云端版本编号。' }
   $resp = Invoke-Api -Method GET -Path "/v1/apps/$($script:App)/commits/$Id"
   if ([int]$resp.StatusCode -ne 200) { Fail ("读取版本 $Id 失败：" + (Get-ErrorCode $resp)) }
-  $commit = $resp.Content | ConvertFrom-Json
+  $commit = $resp.Content | ConvertFrom-Json -AsHashtable
+  if ($commit -isnot [Collections.IDictionary] -or $commit['id'] -cne $Id -or
+      $commit['app'] -cne $script:App -or $commit['files'] -isnot [Array] -or
+      $commit['files'].Count -gt 20000) {
+    Fail '服务端返回了不匹配的提交或无效的词库文件清单。'
+  }
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $sizes = @{}
+  $files = @(foreach ($entry in $commit['files']) {
+    if ($entry -isnot [Collections.IDictionary] -or $entry['path'] -isnot [string] -or
+        $entry['sha256'] -isnot [string] -or $entry['sha256'] -cnotmatch '^[0-9a-f]{64}$' -or
+        ($entry['size'] -isnot [int] -and $entry['size'] -isnot [long]) -or
+        $entry['size'] -lt 0 -or $entry['size'] -gt $script:SyncFileLimit -or
+        ($entry.Contains('bundled') -and $entry['bundled'] -isnot [bool])) {
+      Fail '服务端返回了无效的词库文件清单。'
+    }
+    $rel = $entry['path']
+    Assert-RelativeSyncPath $rel
+    if (-not $seen.Add($rel)) { Fail '云端词库清单包含重复路径。' }
+    $sha = $entry['sha256']
+    if ($sizes.ContainsKey($sha) -and $sizes[$sha] -ne $entry['size']) {
+      Fail '云端词库清单中同一摘要对应多个文件大小。'
+    }
+    $sizes[$sha] = $entry['size']
+    [pscustomobject]$entry
+  })
   # 单版本接口给 files，列表接口给 fileCount；这里补齐，调用方统一按 fileCount 展示。
-  $count = @($commit.files).Count
-  $commit | Add-Member -NotePropertyName fileCount -NotePropertyValue $count -Force
-  return $commit
+  $commit['files'] = $files
+  $commit['fileCount'] = $commit['files'].Count
+  return [pscustomobject]$commit
 }
 
 function Get-Sha256([string]$Path) {
@@ -714,7 +794,8 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
   }
   $commit = Get-RemoteCommit $TargetCommit
   $baseFiles = @{}
-  if ($ReconcileConfig -and $state.base -and [string]$state.base -cne $TargetCommit) {
+  $compareConfig = $ReconcileConfig -and $state.base -and [string]$state.base -cne $TargetCommit
+  if ($compareConfig) {
     $baseline = Get-RemoteCommit ([string]$state.base)
     foreach ($entry in $baseline.files) { $baseFiles[[string]$entry.path] = [string]$entry.sha256 }
   }
@@ -730,7 +811,6 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
   $deployed = $false
 
   try {
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $downloads = @{}
     $before = @{}
     $changed = [Collections.Generic.List[object]]::new()
@@ -741,11 +821,6 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
     $applyEntries = @($commit.files | Where-Object { $ApplyConfig -or $_.path -like 'sync/*/*.userdb.txt' })
     foreach ($entry in $applyEntries) {
       $rel = [string]$entry.path
-      Assert-RelativeSyncPath $rel
-      if (-not $seen.Add($rel) -or [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or
-          [int64]$entry.size -lt 0 -or [int64]$entry.size -gt $script:SyncFileLimit) {
-        Fail '服务端返回了无效的词库文件清单。'
-      }
       if ($script:Wanxiang -and ((Test-LegacySchemeFile $rel) -or
           ($rel -like 'sync/*/*.userdb.txt' -and $rel -notmatch '/(?:wanxiang|rime_ice)\.userdb\.txt$'))) { continue }
       if ($legacyConfiguration -and $rel -notlike 'sync/*' -and
@@ -762,10 +837,10 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
         Assert-UserDbSnapshot $rel $destination
         continue
       }
-      if ($ReconcileConfig -and $rel -notlike 'sync/*' -and $baseFiles.ContainsKey($rel)) {
+      if ($compareConfig -and $rel -notlike 'sync/*') {
         $ancestor = $baseFiles[$rel]
         if ([string]$entry.sha256 -ceq $ancestor) { continue }
-        if ($localHash -cne $ancestor) { Fail "本机和云端都修改了 $rel；已保留两端内容，请先处理配置冲突。" }
+        if ($localHash -cne $ancestor) { Fail "本机和云端为 $rel 保留了不同版本，两端内容均已保留。请先处理配置冲突。" }
       }
       $download = Join-Path $stage $path
       [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($download)) | Out-Null

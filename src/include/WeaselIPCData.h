@@ -326,6 +326,10 @@ struct UIStyle {
   bool ssf_enabled;
   std::wstring ssf_skin;
   bool ssf_status_bar;
+#ifdef HANLIN_PANEL
+  int hanlin_font_pixels = 0;
+  bool hanlin_animations = true;
+#endif
 
   UIStyle()
       : font_face(),
@@ -402,6 +406,10 @@ struct UIStyle {
         ssf_status_bar(false) {}
   bool operator!=(const UIStyle& st) {
     return (
+#ifdef HANLIN_PANEL
+        hanlin_font_pixels != st.hanlin_font_pixels ||
+        hanlin_animations != st.hanlin_animations ||
+#endif
         align_type != st.align_type || antialias_mode != st.antialias_mode ||
         // A skin change must invalidate the cached panel style, otherwise the
         // renderer would keep showing the previous skin until an unrelated

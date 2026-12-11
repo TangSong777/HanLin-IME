@@ -135,9 +135,14 @@ HRESULT DirectWriteResources::InitResources(const wstring& label_font_face,
         std::regex_replace(fontFaceStrVector[0],
                            std::wregex(STYLEORWEIGHT, std::wregex::icase), L"");
     // create text format with invalid font point will 'FAILED', no HR
+    float pixel_size = fontpoint * dpiScaleFontPoint;
+#ifdef HANLIN_PANEL
+    if (_style.hanlin_font_pixels > 0)
+      pixel_size = _style.hanlin_font_pixels * dpiScaleLayout;
+#endif
     pDWFactory->CreateTextFormat(_mainFontFace.c_str(), NULL, fontWeight,
                                  fontStyle, DWRITE_FONT_STRETCH_NORMAL,
-                                 fontpoint * dpiScaleFontPoint, L"",
+                                 pixel_size, L"",
                                  reinterpret_cast<IDWriteTextFormat**>(
                                      _pTextFormat.ReleaseAndGetAddressOf()));
     if (_pTextFormat != NULL) {

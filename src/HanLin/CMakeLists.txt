@@ -54,7 +54,7 @@ if(HANLIN_BUILD_HOST)
     ${panel}/ssf/SsfLayoutAdapter.cpp ${panel}/ssf/SsfRenderer.cpp
     ${panel}/ssf/SsfSkin.cpp)
   target_include_directories(hanlin_panel PRIVATE ../include "${BOOST_ROOT}")
-  target_compile_definitions(hanlin_panel PRIVATE WIN32 _LIB HANLIN_PANEL)
+  target_compile_definitions(hanlin_panel PRIVATE WIN32 _LIB PUBLIC HANLIN_PANEL)
   target_compile_options(hanlin_panel PRIVATE /bigobj /wd4996)
   add_executable(HanLinHost WIN32 EngineHost.cpp TrayIcon.cpp WanxiangLexicon.cpp HanLinVersion.rc)
   hanlin_native(HanLinHost)
@@ -71,7 +71,8 @@ if(HANLIN_BUILD_HOST)
   set(tools "${CMAKE_CURRENT_SOURCE_DIR}/Tools")
   configure_file("${tools}/AssemblyInfo.cs.in" HanLinToolsAssemblyInfo.cs @ONLY)
   set(tools_sources "${tools}/HostActions.cs" "${tools}/Program.cs" "${tools}/Theme.cs" "${tools}/StatsWindow.cs" "${tools}/HoverTips.cs" "${tools}/SettingsViewport.cs"
-    "${tools}/TrayMenu.cs" "${tools}/SyncWindow.cs" "${tools}/TypingStats.cs" "${tools}/Windows.cs" "${tools}/WordStore.cs")
+    "${tools}/TrayMenu.cs" "${tools}/SyncWindow.cs" "${tools}/TypingStats.cs" "${tools}/Windows.cs" "${tools}/WordStore.cs"
+    "${tools}/ToolWindowOutline.cs" "${tools}/UiPreferences.cs")
   set(tools_exe "${CMAKE_CURRENT_BINARY_DIR}/HanLinTools.exe")
   set(tools_version "${CMAKE_CURRENT_BINARY_DIR}/HanLinToolsAssemblyInfo.cs")
   set(tools_references /reference:System.dll /reference:System.Core.dll

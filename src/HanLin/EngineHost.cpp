@@ -28,6 +28,7 @@ namespace {
 constexpr wchar_t kHostWindowClass[] = L"HanLinEngineHost";
 constexpr UINT kPresent = WM_APP + 1;
 constexpr UINT kPauseForSync = WM_APP + 2;
+constexpr UINT kReloadUiPreferences = WM_APP + 3;
 constexpr UINT_PTR kSweepSessions = 1;
 constexpr UINT_PTR kCheckAutoSync = 2;
 constexpr UINT kSessionSweepInterval = 60000;
@@ -349,6 +350,12 @@ class EngineHost {
         levers->customize_bool(settings, "stats_enabled", True) && levers->save_settings(settings);
     levers->custom_settings_destroy(settings);
     return updated;
+  }
+
+  void ReloadUiPreferences() {
+    ReadStyle();
+    ui_.Refresh();
+    mode_ui_.style() = ui_.style();
   }
 
   void AttachWindow(HWND window, HINSTANCE image, const fs::path& directory,
@@ -821,6 +828,10 @@ class EngineHost {
 
   void ReadStyle() {
     auto& style = ui_.style();
+    const auto preferences = personal_ / L"hanlin-ui.ini";
+    style.hanlin_font_pixels = std::clamp(
+        static_cast<int>(GetPrivateProfileIntW(L"UI", L"FontPixels", 16, preferences.c_str())), 12, 28);
+    style.hanlin_animations = GetPrivateProfileIntW(L"UI", L"Animations", 1, preferences.c_str()) != 0;
     const auto color = [](BYTE r, BYTE g, BYTE b) {
       return static_cast<int>(0xff000000u | RGB(r, g, b));
     };
@@ -849,6 +860,8 @@ class EngineHost {
     style.hover_type = weasel::UIStyle::HoverType::SEMI_HILITE;
     style.prevpage_color = style.nextpage_color = style.label_text_color;
 
+    style.ssf_enabled = false;
+    style.ssf_skin.clear();
     auto skin = personal_ / L"Skin";
     std::error_code error;
     if (!fs::is_regular_file(skin / L"skin.ini", error)) {
@@ -907,6 +920,10 @@ LRESULT CALLBACK HostWindow(HWND window, UINT message, WPARAM word, LPARAM data)
   }
   if (engine && engine->HandleTrayMessage(message, word, data)) return 0;
   if (message == kPauseForSync) return engine && engine->PauseForSync();
+  if (message == kReloadUiPreferences) {
+    if (engine) engine->ReloadUiPreferences();
+    return 0;
+  }
   if (message == WM_TIMER && word == kCheckAutoSync) {
     if (engine) engine->CheckAutoSync();
     return 0;

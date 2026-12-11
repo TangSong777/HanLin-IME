@@ -332,6 +332,12 @@ void WeaselPanel::_CreateLayout() {
 
 // 更新界面
 void WeaselPanel::Refresh() {
+#ifdef HANLIN_PANEL
+  if (m_style.hanlin_animations != m_ostyle.hanlin_animations) {
+    BOOL handled = FALSE;
+    OnSettingChange(0, 0, 0, handled);
+  }
+#endif
   const bool preedit_changed = m_ctx.preedit.str != m_octx.preedit.str;
   if (preedit_changed)
     wheel_delta_ = 0;
@@ -1639,6 +1645,7 @@ LRESULT WeaselPanel::OnCreate(UINT uMsg,
   m_mouse_entry = false;
   motion_enabled_ = ClientMotionEnabled();
 #ifdef HANLIN_PANEL
+  motion_enabled_ = motion_enabled_ && m_style.hanlin_animations;
   // Receive candidate hover and clicks without taking focus from the editor.
   EnableWindow(TRUE);
 #endif
@@ -1723,6 +1730,9 @@ LRESULT WeaselPanel::OnTimerMessage(UINT uMsg,
 
 LRESULT WeaselPanel::OnSettingChange(UINT, WPARAM, LPARAM, BOOL& handled) {
   motion_enabled_ = ClientMotionEnabled();
+#ifdef HANLIN_PANEL
+  motion_enabled_ = motion_enabled_ && m_style.hanlin_animations;
+#endif
   if (!motion_enabled_ && motion_timer_running_)
     OnTimerMessage(WM_TIMER, kMotionTimer, 0, handled);
   handled = false;
@@ -2031,6 +2041,13 @@ std::wstring ResolveUserDataDir() {
 
 bool WeaselPanel::_SsfReloadSkin() {
   const std::wstring& wanted = m_style.ssf_skin;
+#ifdef HANLIN_PANEL
+  const int font_pixels = m_style.hanlin_font_pixels > 0 ? m_style.hanlin_font_pixels : 16;
+  if (ssf_skin_storage_.font_size != font_pixels) {
+    ssf_skin_storage_.font_size = font_pixels;
+    ssf_format_point_[0] = ssf_format_point_[1] = ssf_format_point_[2] = ssf_format_point_[3] = 0;
+  }
+#endif
 
   // Log the decision inputs at the point where the branch is taken: if the skin
   // does not apply, this is the first thing worth knowing. The address of the
@@ -2101,6 +2118,9 @@ bool WeaselPanel::_SsfReloadSkin() {
     ssf_loaded_skin_id_ = wanted;  // remember, so we do not retry every frame
     ssf_skin_storage_ = weasel::ssf::Skin();
     ssf_skin_storage_.font_size = 16;
+#ifdef HANLIN_PANEL
+    ssf_skin_storage_.font_size = font_pixels;
+#endif
     ssf_skin_storage_.font_en = "Arial";
     ssf_skin_storage_.font_ch = "SimSun";
     ssf_skin_storage_.pinyin_color = {65, 65, 65, 255};
@@ -2114,9 +2134,8 @@ bool WeaselPanel::_SsfReloadSkin() {
 
   ssf_skin_storage_ = weasel::ssf::ParseSkinIni(raw.data(), raw.size());
 #ifdef HANLIN_PANEL
-  // Keep the original SSF metrics even if an older installer left its
-  // skin.ini behind. Use the Windows family name for reliable lookup.
-  ssf_skin_storage_.font_size = 16;
+  // Apply the saved candidate size with Windows font-family names.
+  ssf_skin_storage_.font_size = font_pixels;
   ssf_skin_storage_.font_ch = "SimSun";
   ssf_skin_storage_.font_en = "Arial";
 #endif
