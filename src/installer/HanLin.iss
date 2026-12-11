@@ -46,8 +46,8 @@ Source: "{#PayloadDir}\HanLinTools.exe.config"; DestDir: "{app}"; Flags: ignorev
 Source: "{#PayloadDir}\Sync-HanLin.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\rime.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\Migrate-HanLinUserData.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\x64\HanLinTip.dll"; DestDir: "{app}\x64"; DestName: "{#Tip64Name}"; Flags: onlyifdoesntexist regserver 64bit uninsrestartdelete
 Source: "{#PayloadDir}\x86\HanLinTip.dll"; DestDir: "{app}\x86"; DestName: "{#Tip86Name}"; Flags: onlyifdoesntexist regserver 32bit uninsrestartdelete
+Source: "{#PayloadDir}\x64\HanLinTip.dll"; DestDir: "{app}\x64"; DestName: "{#Tip64Name}"; Flags: onlyifdoesntexist regserver 64bit uninsrestartdelete
 Source: "{#PayloadDir}\data\*"; DestDir: "{app}\RuntimeData"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 
@@ -117,17 +117,19 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  ClassKey, Registered, Tip64, Tip86: string;
-  RegisteredX86: Boolean;
+  ClassKey, ProfileKey, Registered, Tip64, Tip86: string;
+  IconIndex: Cardinal;
 begin
   if CurStep <> ssPostInstall then exit;
   ClassKey := 'Software\Classes\CLSID\{0857A4AE-7B77-47F3-98EC-FC98F5980111}\InprocServer32';
   Tip64 := ExpandConstant('{app}\x64\{#Tip64Name}');
   Tip86 := ExpandConstant('{app}\x86\{#Tip86Name}');
-  RegisteredX86 := not RegQueryStringValue(HKLM32, ClassKey, '', Registered) or (CompareText(Registered, Tip86) <> 0);
-  if RegisteredX86 then
+  if not RegQueryStringValue(HKLM32, ClassKey, '', Registered) or (CompareText(Registered, Tip86) <> 0) then
     RegisterServer(False, Tip86, False);
-  { x86 and x64 share the TSF profile. Leave its icon pointing to the native DLL. }
-  if RegisteredX86 or not RegQueryStringValue(HKLM64, ClassKey, '', Registered) or (CompareText(Registered, Tip64) <> 0) then
+  { The two architectures share a profile. Repair it also on reinstall, when DLL copying may be skipped. }
+  ProfileKey := 'SOFTWARE\Microsoft\CTF\TIP\{0857A4AE-7B77-47F3-98EC-FC98F5980111}\LanguageProfile\0x00000804\{0EDFAE44-206D-4A8C-89FE-52873569623A}';
+  if not RegQueryStringValue(HKLM64, ClassKey, '', Registered) or (CompareText(Registered, Tip64) <> 0) or
+     not RegQueryStringValue(HKLM64, ProfileKey, 'IconFile', Registered) or (CompareText(Registered, Tip64) <> 0) or
+     not RegQueryDWordValue(HKLM64, ProfileKey, 'IconIndex', IconIndex) or (IconIndex <> $FFFFFF9C) then
     RegisterServer(True, Tip64, False);
 end;
