@@ -75,6 +75,8 @@ class UI {
   // "window was disposed, resources retained" and re-create only the window.
   HWND panel_hwnd() const;
 
+  std::function<void(size_t, POINT)> candidate_menu;
+
   std::function<void(size_t* const, size_t* const, bool* const, bool* const)>&
   uiCallback() {
     return _UICallback;

@@ -82,7 +82,8 @@ $resources = @($requiredSchemas) + @(
     'default.yaml','hanlin.yaml','wanxiang.dict.yaml','wanxiang_reverse.dict.yaml',
     'wanxiang_algebra.yaml','wanxiang_symbols.yaml','zh-hans-t-essay-bgc.gram',
     'lua\keypad_input.lua','lua\custom_phrase_case.lua',
-    'lua\short_prefix_filter.lua','lua\lowercase_candidate_filter.lua','lua\dedupe_filter.lua'
+    'lua\short_prefix_filter.lua','lua\lowercase_candidate_filter.lua','lua\dedupe_filter.lua',
+    'lua\hanlin_candidate_rules.lua'
 )
 foreach ($name in $resources) {
     Copy-PayloadFile (Join-Path $config $name) (Join-Path $data $name)

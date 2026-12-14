@@ -48,7 +48,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory, Position = 0)]
-  [ValidateSet('pair', 'push', 'pull', 'restore', 'status', 'history', 'sync', 'unpair')]
+  [ValidateSet('pair', 'push', 'pull', 'restore', 'status', 'history', 'sync', 'unpair', 'update-lexicon')]
   [string]$Action,
 
   [string]$UserData = (Join-Path $env:APPDATA 'Rime'),
@@ -100,7 +100,11 @@ function Invoke-WithProfileAccess {
   $maintenance = $null
   $resume = $false
   try {
-    if ($Automatic -and (Test-Path -LiteralPath (Join-Path $UserData '.hanlin-auto-sync-off'))) {
+    if ($Automatic -and $Action -eq 'update-lexicon' -and
+        [IO.File]::Exists((Join-Path $UserData '.hanlin-wanxiang-auto-off'))) {
+      Fail '万象自动更新已关闭。'
+    }
+    if ($Automatic -and $Action -eq 'sync' -and (Test-Path -LiteralPath (Join-Path $UserData '.hanlin-auto-sync-off'))) {
       Fail '自动同步已关闭。'
     }
     try {
@@ -507,6 +511,15 @@ function Get-ResourceFiles([string]$Directory) {
   }
 }
 
+function Get-ManagedWanxiangFiles {
+  $manifest = Join-Path $UserData '.hanlin-wanxiang-lexicon.json'
+  Assert-RegularPath $manifest
+  if ([IO.File]::Exists($manifest)) {
+    return (Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable).files
+  }
+  return @{}
+}
+
 function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmpty) {
   $files = @()
   $root = (Resolve-Path -LiteralPath $UserData).Path
@@ -522,6 +535,7 @@ function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmp
     }
   }
   # 词库本体与资源：cn_dicts / en_dicts / lua / opencc / Skin / skins。
+  $managedTables = Get-ManagedWanxiangFiles
   foreach ($dir in $script:SyncDirs) {
     if ($script:Wanxiang -and $dir -in 'cn_dicts', 'en_dicts') { continue }
     $path = Join-Path $root $dir
@@ -530,7 +544,8 @@ function Get-SyncFiles([string]$InstallId, [switch]$WordsOnly, [switch]$AllowEmp
       $relative = [IO.Path]::GetRelativePath($root, $item.FullName).Replace([char]92, [char]47)
       $entry = New-SyncEntry $relative $item.FullName
       if ($entry -and $script:Wanxiang -and $dir -ieq 'dicts' -and
-          (Find-BundledSyncFile $script:BundledRoot $entry.Path $entry.Sha256 $entry.Size)) { continue }
+          (($entry.Sha256 -ieq $managedTables[$item.Name] -and $relative -ieq "dicts/$($item.Name)") -or
+           (Find-BundledSyncFile $script:BundledRoot $entry.Path $entry.Sha256 $entry.Size))) { continue }
       if ($entry) { $files += $entry }
     }
   }
@@ -583,18 +598,160 @@ function Invoke-HostSync {
   return $report
 }
 
-function Invoke-ProfileDeploy {
+function Invoke-ProfileDeploy([string]$Profile = $UserData) {
   $exe = Resolve-HostPath
   $start = [Diagnostics.ProcessStartInfo]::new($exe)
   $start.UseShellExecute = $false
   $start.CreateNoWindow = $true
-  foreach ($arg in @('--deploy-sync-profile', [IO.Path]::GetFullPath($UserData),
+  foreach ($arg in @('--deploy-sync-profile', [IO.Path]::GetFullPath($Profile),
                      '--shared-data', (Resolve-SharedData $exe))) { $start.ArgumentList.Add($arg) }
   $process = [Diagnostics.Process]::Start($start)
   try {
-    $process.WaitForExit()
+    if (-not $process.WaitForExit(120000)) {
+      $process.Kill()
+      $process.WaitForExit()
+      Fail '词库编译超时。'
+    }
     if ($process.ExitCode -ne 0) { Fail "重新部署同步配置失败（exit=$($process.ExitCode)）。" }
   } finally { $process.Dispose() }
+}
+
+function Update-WanxiangLexicon {
+  # Only replace upstream Base tables already used by the installed HanLin schema.
+  $shared = Resolve-SharedData (Resolve-HostPath)
+  $managed = Join-Path $UserData '.hanlin-wanxiang-lexicon.json'
+  Assert-RegularPath $managed
+  $upstream = 'https://api.github.com/repos/amzxyz/rime-wanxiang/releases/latest'
+  $release = Invoke-RestMethod -Uri $upstream -TimeoutSec 20 -Headers @{ 'User-Agent' = 'HanLin-IME' }
+  $version = [string]$release.tag_name
+  if ($version -cnotmatch '^v\d+\.\d+\.\d+$') { Fail '上游没有可识别的正式版本。' }
+  $state = if (Test-Path -LiteralPath $managed) {
+    Get-Content -LiteralPath $managed -Raw | ConvertFrom-Json -AsHashtable
+  } else { @{ version = 'v18.2.3'; files = @{} } }
+  if ([version]$version.Substring(1) -le [version]$state.version.Substring(1)) {
+    Write-Output "万象基础词表已是 $($state.version)。"
+    return
+  }
+  $asset = @($release.assets | Where-Object name -eq 'rime-wanxiang-base.zip')
+  if ($asset.Count -ne 1 -or $asset[0].digest -cnotmatch '^sha256:([a-f0-9]{64})$' -or
+      $asset[0].size -lt 1 -or $asset[0].size -gt 100MB) { Fail '上游未提供可校验的 Base 词表。' }
+  $digest = $Matches[1]
+  $url = "https://github.com/amzxyz/rime-wanxiang/releases/download/$version/rime-wanxiang-base.zip"
+  if ($asset[0].browser_download_url -cne $url) { Fail '上游下载地址与版本不符。' }
+  $stageParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+  $stage = Join-Path $stageParent ('HanLin-Lexicon-' + [guid]::NewGuid().ToString('N'))
+  [void][IO.Directory]::CreateDirectory($stage)
+  $tables = @('zi','jichu','cuoyin','duoyin','diming','mingren','yiren') | ForEach-Object { "$_.dict.yaml" }
+  $replacedPaths = $tables | ForEach-Object { "dicts\$_" }
+  try {
+    $zipFile = Join-Path $stage 'base.zip'
+    Invoke-WebRequest -Uri $url -OutFile $zipFile -TimeoutSec 120
+    if ((Get-Item -LiteralPath $zipFile).Length -ne $asset[0].size -or
+        (Get-FileHash -LiteralPath $zipFile).Hash -ine $digest) { Fail '万象下载完整性校验失败。' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($zipFile)
+    $hashes = @{}
+    try {
+      foreach ($name in $tables) {
+        $entry = @($archive.Entries | Where-Object FullName -cmatch ('^(?:[^/]+/)?dicts/' + [regex]::Escape($name) + '$'))
+        if ($entry.Count -ne 1 -or $entry[0].Length -lt 1024 -or $entry[0].Length -gt 100MB -or
+            -not (Test-Path -LiteralPath (Join-Path $shared "dicts/$name") -PathType Leaf)) {
+          Fail "当前版与上游的基础词表结构不同：$name"
+        }
+        $target = Join-Path $stage $name
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry[0], $target)
+        $hashes[$name] = (Get-FileHash -LiteralPath $target).Hash
+      }
+    } finally { $archive.Dispose() }
+    # Compile against the user's current schema and overrides, without opening their learning databases.
+    $probe = Join-Path $stage 'probe'
+    [void][IO.Directory]::CreateDirectory((Join-Path $probe 'dicts'))
+    foreach ($source in Get-ChildItem -LiteralPath $UserData -File) {
+      if ($source.Extension -notin '.yaml','.yml','.gram') { continue }
+      Assert-RegularPath $source.FullName
+      Copy-Item -LiteralPath $source.FullName -Destination $probe
+    }
+    foreach ($folder in 'dicts','cn_dicts','en_dicts','lua','opencc') {
+      $directory = Join-Path $UserData $folder
+      if (-not [IO.Directory]::Exists($directory)) { continue }
+      foreach ($source in Get-ResourceFiles $directory) {
+        $relative = [IO.Path]::GetRelativePath($UserData, $source.FullName)
+        if ($relative -in $replacedPaths) { continue }
+        Copy-AtomicFile $source.FullName (Join-Path $probe $relative)
+      }
+    }
+    foreach ($name in $tables) { Copy-Item -LiteralPath (Join-Path $stage $name) -Destination (Join-Path $probe 'dicts') }
+    Invoke-ProfileDeploy $probe
+
+    Invoke-WithProfileAccess {
+      $directory = Join-Path $UserData 'dicts'
+      Assert-RegularPath $directory
+      Assert-RegularPath $managed
+      foreach ($name in $tables) {
+        $path = Join-Path $directory $name
+        Assert-RegularPath $path
+        if ([IO.File]::Exists($path)) {
+          $localHash = (Get-FileHash -LiteralPath $path).Hash
+          $bundledHash = (Get-FileHash -LiteralPath (Join-Path $shared "dicts/$name")).Hash
+          if ($localHash -ine $state.files[$name] -and $localHash -ine $bundledHash -and
+              $localHash -ine $hashes[$name]) { Fail "检测到本地修改的词表，已保留：$name" }
+        }
+      }
+      [void][IO.Directory]::CreateDirectory($directory)
+      $backup = Join-Path $UserData ('hanlin-word-backups/wanxiang-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') +
+        '-' + [guid]::NewGuid().ToString('N').Substring(0,8) + '.zip')
+      Assert-RegularPath (Split-Path -Parent $backup)
+      [void][IO.Directory]::CreateDirectory((Split-Path -Parent $backup))
+      $previous = @{}
+      $old = [IO.Compression.ZipFile]::Open($backup, 'Create')
+      try {
+        foreach ($name in $tables) {
+          $path = Join-Path $directory $name
+          if (Test-Path -LiteralPath $path) {
+            $previous[$name] = (Get-FileHash -LiteralPath $path).Hash
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($old, $path, $name, 'Optimal')
+          }
+        }
+        if (Test-Path -LiteralPath $managed) {
+          $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($old, $managed, 'version.json', 'Optimal')
+        }
+      } finally { $old.Dispose() }
+      $old = [IO.Compression.ZipFile]::OpenRead($backup)
+      try {
+        foreach ($name in $previous.Keys) {
+          $stream = $old.GetEntry($name).Open()
+          try { $verified = (Get-FileHash -InputStream $stream).Hash } finally { $stream.Dispose() }
+          if ($verified -cne $previous[$name]) { Fail "更新前备份校验失败：$name" }
+        }
+      } finally { $old.Dispose() }
+      try {
+        foreach ($name in $tables) {
+          Copy-AtomicFile (Join-Path $stage $name) (Join-Path $directory $name)
+        }
+        Invoke-ProfileDeploy
+        $pendingState = Join-Path $stage 'version.json'
+        [IO.File]::WriteAllText($pendingState, (@{version=$version; files=$hashes} | ConvertTo-Json -Compress))
+        Copy-AtomicFile $pendingState $managed
+      } catch {
+        $old = [IO.Compression.ZipFile]::OpenRead($backup)
+        try {
+          foreach ($name in $tables) {
+            $path = Join-Path $directory $name
+            if ($previous[$name]) {
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($old.GetEntry($name), $path, $true)
+            } else { [IO.File]::Delete($path) }
+          }
+        } finally { $old.Dispose() }
+        Invoke-ProfileDeploy
+        throw
+      }
+      Write-Output "已更新万象 $version 基础词表，保留用户词库与寒淋配置。"
+    }
+  } finally {
+    if ((Get-Item -LiteralPath $stage -Force).Parent.FullName -ieq $stageParent -and
+        (Split-Path $stage -Leaf) -match '^HanLin-Lexicon-[a-f0-9]{32}$') {
+      Remove-Item -LiteralPath $stage -Recurse -Force
+    }
+  }
 }
 
 function Invoke-Pair {
@@ -819,6 +976,7 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
         @($commit.files | Where-Object { $_.path -match '^rime_ice\.' }).Count -gt 0 -and
         @($commit.files | Where-Object { $_.path -match '^wanxiang\.' }).Count -eq 0
     $applyEntries = @($commit.files | Where-Object { $ApplyConfig -or $_.path -like 'sync/*/*.userdb.txt' })
+    $managedTables = Get-ManagedWanxiangFiles
     foreach ($entry in $applyEntries) {
       $rel = [string]$entry.path
       if ($script:Wanxiang -and ((Test-LegacySchemeFile $rel) -or
@@ -836,6 +994,10 @@ function Invoke-Pull([string]$TargetCommit, [switch]$ApplyConfig, [ref]$FreshExp
           (Get-Item -LiteralPath $destination).Length -eq [int64]$entry.size) {
         Assert-UserDbSnapshot $rel $destination
         continue
+      }
+      if ($rel -match '^dicts/([^/]+)$' -and $localHash -and $localHash -ieq $managedTables[$Matches[1]]) {
+        if (Find-BundledSyncFile $sharedRoot $rel ([string]$entry.sha256) ([int64]$entry.size)) { continue }
+        Fail "云端与本机万象更新对 $rel 保存了不同内容，两端均已保留。"
       }
       if ($compareConfig -and $rel -notlike 'sync/*') {
         $ancestor = $baseFiles[$rel]
@@ -979,12 +1141,12 @@ function Show-History {
 }
 
 try {
-  if ($Automatic) {
-    if ($Action -ne 'sync') { Fail '后台只支持自动同步。' }
+  if ($Automatic -and $Action -eq 'sync') {
     $auto = Get-State
     if (-not $auto -or (Test-Path -LiteralPath (Join-Path $UserData '.hanlin-auto-sync-off'))) { return }
     $script:Server = [string]$auto.server
   }
+  if ($Automatic -and $Action -notin 'sync','update-lexicon') { Fail '不支持后台运行此操作。' }
   Assert-Https
   if ($Action -notin 'status','history') {
     Assert-RegularPath $UserData
@@ -996,7 +1158,7 @@ try {
       Fail '已有同步操作正在运行。'
     }
   }
-  if ($Automatic) {
+  if ($Automatic -and $Action -eq 'sync') {
     $autoDay = (Get-Date).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
     $dayPath = Join-Path $UserData '.hanlin-auto-sync-day'
     $attemptPath = Join-Path $UserData '.hanlin-auto-sync-attempt'
@@ -1059,6 +1221,25 @@ try {
       }
     }
     'history' { Show-History }
+    'update-lexicon' {
+      $checked = Join-Path $UserData '.hanlin-wanxiang-checked'
+      $attempt = Join-Path $UserData '.hanlin-wanxiang-attempt'
+      Assert-RegularPath $checked
+      Assert-RegularPath $attempt
+      if ($Automatic -and (
+          [IO.File]::Exists((Join-Path $UserData '.hanlin-wanxiang-auto-off')) -or
+          [DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($attempt) -lt [TimeSpan]::FromMinutes(10) -or
+          [DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($checked) -lt [TimeSpan]::FromDays(1))) { break }
+      [IO.File]::WriteAllText($attempt, '')
+      try {
+        $message = Update-WanxiangLexicon
+        [IO.File]::WriteAllText($checked, [string]$message)
+        Write-Output $message
+      } catch {
+        [IO.File]::WriteAllText($attempt, $_.Exception.Message)
+        throw
+      }
+    }
   }
 }
 catch {

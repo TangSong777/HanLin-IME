@@ -57,6 +57,11 @@ namespace HanLin.Tools
             return item;
         }
 
+        public void AddStatus(string text, string icon)
+        {
+            Items.Add(new TrayItem(text, imageSlot) { Tag = icon, Enabled = false });
+        }
+
         public override Drawing.Size GetPreferredSize(Drawing.Size proposedSize)
         {
             var size = base.GetPreferredSize(proposedSize);
@@ -334,6 +339,11 @@ namespace HanLin.Tools
             {
                 switch (name)
                 {
+                    case "today":
+                        path.AddEllipse(2, 2, 10, 10);
+                        Stroke(path, 7, 4, 7, 7);
+                        Stroke(path, 7, 7, 9, 8);
+                        break;
                     case "settings":
                         Stroke(path, 1, 3.5f, 4, 3.5f);
                         Stroke(path, 7, 3.5f, 13, 3.5f);

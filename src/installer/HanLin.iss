@@ -1,7 +1,8 @@
 #define HanLinProduct "IME"
+#define HanLinAppIcon "..\HanLin\icons\hanlin.ico"
 #define MyAppName "寒淋输入法"
 #ifndef MyAppVersion
-#define MyAppVersion "2.1.1"
+#define MyAppVersion "2.2.0"
 #endif
 #define MyAppVersionQuad MyAppVersion + ".0"
 #define MyAppPublisher "TangSong777"
@@ -35,7 +36,6 @@ UsePreviousAppDir=no
 LicenseFile=payload\LICENSE.txt
 OutputDir=output
 OutputBaseFilename=HanLin-Setup-{#MyAppVersion}
-SetupIconFile=..\HanLin\icons\hanlin.ico
 PrivilegesRequired=admin
 UninstallDisplayIcon={app}\HanLinHost.exe
 

@@ -58,7 +58,7 @@ namespace HanLin.Tools
                     using (var instance = new Mutex(true, @"Local\HanLinTrayMenu", out first))
                     {
                         if (!first) return 0;
-                        action = ShowTrayMenu(anchor.Value);
+                        action = ShowTrayMenu(host, anchor.Value);
                     }
                 }
                 if (action == Action.None) return 0;
@@ -89,10 +89,10 @@ namespace HanLin.Tools
             }
         }
 
-        private static Action ShowTrayMenu(Point anchor)
+        private static Action ShowTrayMenu(HostActions host, Point anchor)
         {
             Action choice = Action.None;
-            using (var menu = CreateTrayMenu(item => choice = item))
+            using (var menu = CreateTrayMenu(host, item => choice = item))
             using (var context = new ApplicationContext())
             {
                 // Show once the WinForms message loop owns popup keyboard and dismissal.
@@ -110,9 +110,14 @@ namespace HanLin.Tools
             }
         }
 
-        internal static TrayMenu CreateTrayMenu(System.Action<Action> select)
+        internal static TrayMenu CreateTrayMenu(HostActions host, System.Action<Action> select)
         {
+            string today;
+            try { today = host.Stats().Today.ToString("N0"); }
+            catch (IOException) { today = "读取失败"; }
+            catch (UnauthorizedAccessException) { today = "读取失败"; }
             var menu = new TrayMenu();
+            menu.AddStatus("今日打字  " + today, "today");
             menu.AddAction("打字统计", "stats", () => select(Action.Stats));
             menu.AddAction("词库管理", "words", () => select(Action.Words));
             menu.AddAction("设置…", "settings", () => select(Action.Settings));

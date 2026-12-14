@@ -74,10 +74,27 @@ namespace HanLin.Tools
         private string AutoSyncFlag { get { return Path.Combine(DirectoryPath, ".hanlin-auto-sync-off"); } }
 
         internal bool AutoSyncEnabled { get { return !File.Exists(AutoSyncFlag); } }
+        private string AutoLexiconFlag { get { return Path.Combine(DirectoryPath, ".hanlin-wanxiang-auto-off"); } }
+        internal bool AutoLexiconEnabled { get { return !File.Exists(AutoLexiconFlag); } }
+        internal string LexiconStatus()
+        {
+            try
+            {
+                var checkedPath = Path.Combine(DirectoryPath, ".hanlin-wanxiang-checked");
+                var attemptedPath = Path.Combine(DirectoryPath, ".hanlin-wanxiang-attempt");
+                if (File.GetLastWriteTimeUtc(attemptedPath) > File.GetLastWriteTimeUtc(checkedPath) &&
+                    File.Exists(attemptedPath) && new FileInfo(attemptedPath).Length > 0)
+                    return "最近更新未完成。点击检查并更新以重试并查看详情。";
+                return File.Exists(checkedPath) ? File.ReadAllText(checkedPath).Trim() : "等待检查官方版本。";
+            }
+            catch (IOException) { return "等待检查官方版本。"; }
+            catch (UnauthorizedAccessException) { return "无法读取本地更新状态。"; }
+        }
 
         internal UiPreferences ReadUiPreferences() { return UiPreferences.Read(DirectoryPath); }
 
-        internal void SaveUiPreferences(UiPreferences initial, UiPreferences draft, bool initialAutoSync, bool autoSync)
+        internal void SaveUiPreferences(UiPreferences initial, UiPreferences draft, bool initialAutoSync, bool autoSync,
+                                        bool initialAutoLexicon, bool autoLexicon)
         {
             Words.Locked(() =>
             {
@@ -91,23 +108,27 @@ namespace HanLin.Tools
                 byte[] after = current.Encode();
                 bool changed = before == null || !before.SequenceEqual(after);
                 if (changed) WordStore.Write(path, after);
+                var previousAutoSync = AutoSyncEnabled;
                 try
                 {
-                    if (autoSync != initialAutoSync && autoSync != AutoSyncEnabled) SetAutoSync(autoSync);
+                    if (autoSync != initialAutoSync && autoSync != previousAutoSync) SetAutoSync(autoSync);
+                    if (autoLexicon != initialAutoLexicon && autoLexicon != AutoLexiconEnabled)
+                        SetAutomaticFlag(AutoLexiconFlag, autoLexicon);
                 }
                 catch (Exception failure)
                 {
-                    if (changed)
+                    try
                     {
-                        try
+                        if (previousAutoSync != AutoSyncEnabled) SetAutoSync(previousAutoSync);
+                        if (changed)
                         {
                             if (before == null) File.Delete(path);
                             else WordStore.Write(path, before);
                         }
-                        catch (Exception rollback)
-                        {
-                            throw new IOException("设置保存失败，外观设置恢复也未完成。" + rollback.Message, failure);
-                        }
+                    }
+                    catch (Exception rollback)
+                    {
+                        throw new IOException("设置保存失败，恢复也未完成。" + rollback.Message, failure);
                     }
                     throw;
                 }
@@ -127,13 +148,15 @@ namespace HanLin.Tools
         [DllImport("user32.dll")]
         private static extern bool PostMessage(IntPtr window, uint message, IntPtr word, IntPtr data);
 
-        internal void SetAutoSync(bool enabled)
+        internal void SetAutoSync(bool enabled) { SetAutomaticFlag(AutoSyncFlag, enabled); }
+
+        private void SetAutomaticFlag(string path, bool enabled)
         {
-            if (enabled) File.Delete(AutoSyncFlag);
+            if (enabled) File.Delete(path);
             else
             {
                 Directory.CreateDirectory(DirectoryPath);
-                using (File.Open(AutoSyncFlag, FileMode.OpenOrCreate, FileAccess.Write)) { }
+                using (File.Open(path, FileMode.OpenOrCreate, FileAccess.Write)) { }
             }
         }
 
@@ -145,7 +168,7 @@ namespace HanLin.Tools
                 action, "-UserData", DirectoryPath, "-HostPath", executable, "-SharedData", Shared,
                 "-Server", server, "-DeviceName", name };
             if (code != null) args.Add("-PairFromStdin");
-            if (action == "sync")
+            if (action == "sync" || action == "update-lexicon")
             {
                 args.Add("-Live");
                 if (!noTray) args.Add("-ResumeTray");
@@ -171,6 +194,11 @@ namespace HanLin.Tools
         }
 
         internal TypingStats Stats() { return TypingStats.Read(Path.Combine(DirectoryPath, "stats.log"), DateTime.Today); }
+
+        internal Task<Tuple<int, string>> UpdateLexicon()
+        {
+            return Task.Run(() => CloudSync("update-lexicon", "https://github.com", Environment.MachineName, null));
+        }
 
         internal void Stop()
         {

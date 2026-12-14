@@ -146,6 +146,7 @@ WeaselPanel::WeaselPanel(weasel::UI& ui)
       hide_candidates(false),
       pDWR(ui.pdwr()),
       _UICallback(ui.uiCallback()),
+      candidate_menu_(ui.candidate_menu),
       _m_gdiplusToken(0) {
 #ifdef HANLIN_PANEL
   m_iconDisabled.LoadIconW(IDI_HANLIN_APP, STATUS_ICON_SIZE, STATUS_ICON_SIZE, LR_DEFAULTCOLOR);
@@ -688,6 +689,18 @@ VOID CALLBACK WeaselPanel::OnTimer(_In_ HWND hwnd,
     self->bar_scale_ = 1.0;
     self->RedrawWindow();
   }
+}
+
+LRESULT WeaselPanel::OnRightClick(UINT, WPARAM, LPARAM data, BOOL& handled) {
+  handled = FALSE;
+  if (hide_candidates || !m_layout || !candidate_menu_) return 0;
+  POINT point{GET_X_LPARAM(data), GET_Y_LPARAM(data)};
+  const auto candidate = _CandidateAt(point);
+  if (!candidate) return 0;
+  ::ClientToScreen(m_hWnd, &point);
+  candidate_menu_(*candidate, point);
+  handled = TRUE;
+  return 0;
 }
 
 LRESULT WeaselPanel::OnMouseMove(UINT uMsg,

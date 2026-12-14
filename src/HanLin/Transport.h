@@ -24,6 +24,7 @@ enum class Command : uint32_t {
   Focus,
   OpenTrayMenu,
   Health,
+  CandidatePreference,
 };
 
 constexpr uint32_t kProtocolVersion = 2;
@@ -70,7 +71,8 @@ struct State {
 class Client {
  public:
   Client();
-  bool Call(const Request& request, State& result, bool wake_host = false) const;
+  bool Call(const Request& request, State& result, bool wake_host = false,
+            bool* dispatched = nullptr, DWORD timeout_override = 0) const;
   void WakeIfMissing() const;
 
  private:

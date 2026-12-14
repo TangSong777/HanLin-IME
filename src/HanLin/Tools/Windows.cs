@@ -47,6 +47,13 @@ namespace HanLin.Tools
             Tips.Add(reload, "从数据文件夹重新读取自定义词条");
             reload.Click += (sender, args) => Act(Reload);
             top.Controls.Add(reload, 2, 0);
+            top.ColumnCount = 4;
+            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+            var preferences = new InkButton("候选偏好…");
+            preferences.Click += (sender, args) => Act(() => {
+                using (var rules = new CandidateRulesWindow(host.DirectoryPath)) rules.ShowDialog(this);
+            });
+            top.Controls.Add(preferences, 3, 0);
             layout.Controls.Add(top, 0, 0);
 
             var panes = Theme.Layout(2, 0);
@@ -443,7 +450,38 @@ namespace HanLin.Tools
             cloud.Click += (sender, args) => { using (var window = new SyncWindow(host, this)) window.ShowDialog(this); };
             cloudRow.Controls.Add(cloud, 0, 0);
             sync.Controls.Add(cloudRow, 0, 2);
-            AddSection(tabs, "数据", dataCard, syncCard);
+            SettingsCard lexiconCard;
+            var lexicon = Group("万象基础词表", out lexiconCard, 32, 28, 28, 38);
+            bool initialAutoLexicon = host.AutoLexiconEnabled;
+            var autoLexicon = new SettingsCheck("空闲时自动更新万象基础词表", initialAutoLexicon);
+            lexicon.Controls.Add(autoLexicon, 0, 0);
+            lexicon.Controls.Add(Theme.Label("每天检查官方版本。更新时保留学习记录和寒淋设置。", Theme.Small, Theme.Muted), 0, 1);
+            var lexiconStatus = Theme.Label(host.LexiconStatus(), Theme.Small, Theme.Muted);
+            lexicon.Controls.Add(lexiconStatus, 0, 2);
+            var updateLexicon = new InkButton("检查并更新…");
+            updateLexicon.Click += async (sender, args) => {
+                updateLexicon.Enabled = false;
+                updateLexicon.Text = "正在检查或更新…";
+                try
+                {
+                    var result = await host.UpdateLexicon();
+                    if (!IsDisposed)
+                    {
+                        lexiconStatus.Text = host.LexiconStatus();
+                        Notice.Show(this, result.Item1 == 0 ? "万象词表" : "万象更新失败", result.Item2);
+                    }
+                }
+                catch (Exception error)
+                {
+                    if (!IsDisposed) Notice.Show(this, "万象更新失败", error.Message);
+                }
+                finally
+                {
+                    if (!IsDisposed) { updateLexicon.Enabled = true; updateLexicon.Text = "检查并更新…"; }
+                }
+            };
+            lexicon.Controls.Add(updateLexicon, 0, 3);
+            AddSection(tabs, "数据", dataCard, syncCard, lexiconCard);
 
             SettingsCard aboutCard, shortcutCard;
             var about = Group("寒淋输入法", out aboutCard, 26);
@@ -465,7 +503,8 @@ namespace HanLin.Tools
             {
                 try
                 {
-                    host.SaveUiPreferences(initial, draft, initialAutoSync, autoSync.Checked);
+                    host.SaveUiPreferences(initial, draft, initialAutoSync, autoSync.Checked,
+                        initialAutoLexicon, autoLexicon.Checked);
                     Close();
                 }
                 catch (Exception error)
@@ -607,6 +646,7 @@ namespace HanLin.Tools
         private sealed class SettingTab : RadioButton
         {
             private bool hover;
+            private bool pressed;
 
             internal SettingTab(string title)
             {
@@ -625,7 +665,9 @@ namespace HanLin.Tools
             }
 
             protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
-            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; Invalidate(); }
+            protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; pressed = false; Invalidate(); }
+            protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed = true; Invalidate(); }
+            protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); pressed = false; Invalidate(); }
 
             protected override void OnPaint(PaintEventArgs e)
             {
@@ -634,8 +676,9 @@ namespace HanLin.Tools
                 var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
                 if (bounds.Width <= 0 || bounds.Height <= 0) return;
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Color background = pressed ? Theme.Press : Checked ? Theme.Tint : hover ? Theme.Hover : Theme.Workspace;
                 using (var chip = Theme.Rounded(bounds, Theme.Scale(7, DeviceDpi)))
-                using (var fill = new SolidBrush(Checked ? Theme.Tint : hover ? Theme.Hover : Theme.Workspace))
+                using (var fill = new SolidBrush(background))
                 using (var focus = new Pen(Theme.Alert))
                 {
                     graphics.FillPath(fill, chip);
@@ -645,6 +688,91 @@ namespace HanLin.Tools
                 TextRenderer.DrawText(graphics, Text, Theme.Body, bounds, ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
+        }
+    }
+
+    internal sealed class CandidateRulesWindow : HanLinForm
+    {
+        internal CandidateRulesWindow(string directory) : base("候选偏好", new Size(650, 414))
+        {
+            var file = Path.Combine(directory, "hanlin_candidate_rules.tsv");
+            var original = File.Exists(file) ? File.ReadAllText(file) : "";
+            var layout = Theme.Layout(1, 30, 0, 40);
+            layout.Controls.Add(Theme.Label("固定位置 1–9，0 为不固定。权重 -1000 隐藏，其余可填 -100 到 100。"), 0, 0);
+            var grid = Theme.Grid();
+            grid.ReadOnly = false;
+            grid.AllowUserToAddRows = grid.AllowUserToDeleteRows = true;
+            grid.Columns.Add("code", "输入编码");
+            grid.Columns.Add("word", "候选");
+            grid.Columns.Add("weight", "权重");
+            grid.Columns.Add("pin", "固定位置");
+            foreach (string line in original.Split(new[] {'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var columns = line.Split('\t');
+                if (columns.Length == 4) grid.Rows.Add(columns);
+            }
+            layout.Controls.Add(grid, 0, 1);
+            var footer = Theme.Layout(3, 0);
+            var status = Theme.Label("", Theme.Small, Theme.Alert);
+            footer.Controls.Add(status, 0, 0);
+            var cancel = new InkButton("取消");
+            cancel.Click += (sender, args) => Close();
+            footer.Controls.Add(cancel, 1, 0);
+            var save = new InkButton("保存", true);
+            save.Click += (sender, args) =>
+            {
+                grid.EndEdit();
+                var lines = new System.Collections.Generic.List<string>();
+                var keys = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+                var positions = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+                foreach (DataGridViewRow row in grid.Rows)
+                {
+                    if (row.IsNewRow) continue;
+                    var fields = row.Cells.Cast<DataGridViewCell>().Select(cell => Convert.ToString(cell.Value).Trim()).ToArray();
+                    int weight, pin;
+                    if (fields.Take(2).Any(value => value.Length == 0 || value.IndexOfAny(new[] {'\t', '\r', '\n'}) >= 0) ||
+                        !int.TryParse(fields[2], out weight) || (weight != -1000 && (weight < -100 || weight > 100)) ||
+                        !int.TryParse(fields[3], out pin) || pin < 0 || pin > 9 ||
+                        !keys.Add(fields[0] + "\t" + fields[1]) ||
+                        (pin > 0 && (weight == -1000 || !positions.Add(fields[0] + "\t" + pin))))
+                    {
+                        status.Text = "请检查重复词条、固定位置或数值。";
+                        grid.CurrentCell = row.Cells[0];
+                        return;
+                    }
+                    if (weight != 0 || pin != 0)
+                        lines.Add(fields[0] + "\t" + fields[1] + "\t" + weight + "\t" + pin);
+                }
+                try
+                {
+                    using (new FileStream(Path.Combine(directory, ".hanlin-candidate-rules.lock"),
+                        FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
+                    {
+                        if ((File.Exists(file) ? File.ReadAllText(file) : "") != original)
+                        {
+                            status.Text = "偏好已变动，请重开后编辑。";
+                            return;
+                        }
+                        string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                        try
+                        {
+                            File.WriteAllLines(temp, lines, new System.Text.UTF8Encoding(false));
+                            if (File.Exists(file)) File.Replace(temp, file, null);
+                            else File.Move(temp, file);
+                        }
+                        finally { if (File.Exists(temp)) File.Delete(temp); }
+                    }
+                    Close();
+                }
+                catch (Exception error)
+                {
+                    if (!(error is IOException) && !(error is UnauthorizedAccessException)) throw;
+                    status.Text = "无法保存候选偏好。";
+                }
+            };
+            footer.Controls.Add(save, 2, 0);
+            layout.Controls.Add(footer, 0, 2);
+            Body.Controls.Add(layout);
         }
     }
 

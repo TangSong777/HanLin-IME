@@ -18,7 +18,6 @@ constexpr int32_t kCompactLengths = 1;
 constexpr DWORD kReceiveTimeout = 200;
 constexpr DWORD kKeyTimeout = 125;
 constexpr DWORD kOpenTimeout = 1500;
-constexpr DWORD kStartupWait = 180;
 constexpr ULONGLONG kLaunchCooldown = 1500;
 constexpr DWORD kClientAccess = FILE_GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES;
 
@@ -273,26 +272,44 @@ void Client::WakeIfMissing() const {
       GetLastError() == ERROR_FILE_NOT_FOUND) StartInstalledHost();
 }
 
-bool Client::Call(const Request& request, State& result, bool wake_host) const {
+bool Client::Call(const Request& request, State& result, bool wake_host, bool* dispatched,
+                  DWORD timeout_override) const {
+  if (dispatched) *dispatched = false;
   if (endpoint_.empty()) return false;
-  const auto timeout = request.command == Command::Open && wake_host ? kOpenTimeout : kKeyTimeout;
+  const bool opening = request.command == Command::Open && wake_host;
+  const bool menu = request.command == Command::OpenTrayMenu && wake_host;
+  const auto deadline = GetTickCount64() +
+      (timeout_override ? timeout_override : opening ? kOpenTimeout : menu ? 305 : kKeyTimeout);
+  const auto remaining = [deadline]() -> DWORD {
+    const auto now = GetTickCount64();
+    return now < deadline ? static_cast<DWORD>(deadline - now) : 0;
+  };
   const auto connect = [&] {
     return CreateFileW(endpoint_.c_str(), kClientAccess, 0, nullptr, OPEN_EXISTING,
                        FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
   };
   HANDLE pipe = connect();
-  if (wake_host && pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND) {
-    StartInstalledHost();
-    const auto deadline = GetTickCount64() + kStartupWait;
-    do {
-      Sleep(15);
-      pipe = connect();
-    } while (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND &&
-             GetTickCount64() < deadline);
-  }
-  if (pipe == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY &&
-      WaitNamedPipeW(endpoint_.c_str(), timeout))
+  bool started = false;
+  while (pipe == INVALID_HANDLE_VALUE) {
+    const auto error = GetLastError();
+    const auto budget = remaining();
+    if (!budget) return false;
+    if (error == ERROR_FILE_NOT_FOUND && (opening || menu)) {
+      if (!started) {
+        StartInstalledHost();
+        started = true;
+      }
+      Sleep((std::min)(budget, DWORD{15}));
+    } else if (error == ERROR_PIPE_BUSY) {
+      if (!WaitNamedPipeW(endpoint_.c_str(), budget)) {
+        // The pipe can vanish between CreateFile and WaitNamedPipe during restart.
+        if (!opening || GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+      }
+    } else {
+      return false;
+    }
     pipe = connect();
+  }
   Handle pipe_guard(pipe);
   if (!pipe_guard.get()) return false;
   if (request.command == Command::OpenTrayMenu) {
@@ -309,10 +326,11 @@ bool Client::Call(const Request& request, State& result, bool wake_host) const {
   outbound.args[5] = kCompactLengths;
   std::array<uint8_t, kMaxPacket> response;
   DWORD size = 0;
+  if (dispatched) *dispatched = true;
   if (!TransactNamedPipe(pipe, &outbound, sizeof(outbound), response.data(),
                          static_cast<DWORD>(response.size()), &size, &operation)) {
     if (GetLastError() != ERROR_IO_PENDING) return false;
-    if (WaitForSingleObject(event.get(), timeout) != WAIT_OBJECT_0) {
+    if (WaitForSingleObject(event.get(), remaining()) != WAIT_OBJECT_0) {
       CancelIo(pipe, operation);
       return false;
     }

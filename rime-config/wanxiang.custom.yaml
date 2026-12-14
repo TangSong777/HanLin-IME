@@ -17,6 +17,7 @@ patch:
   #    按键，否则万象的 KP 逻辑会先吃掉。返回 2 时交给后面继续处理。
   # ─────────────────────────────────────────────────────────────
   engine/processors:
+    - lua_processor@*hanlin_candidate_rules*P
     - lua_processor@*keypad_input                 # 寒淋：小键盘原义输入
     - lua_processor@*wanxiang.super_processor
     - lua_processor@*wanxiang.unicode_conversion*P
@@ -75,6 +76,7 @@ patch:
     - lua_filter@*wanxiang.super_filter
     - lua_filter@*wanxiang.super_sequence*F
     - uniquifier
+    - lua_filter@*hanlin_candidate_rules*F
 
   # ─────────────────────────────────────────────────────────────
   # ④ 拼音字符集

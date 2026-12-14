@@ -70,7 +70,7 @@ namespace HanLin.Tools
                 Check(menu.Items[0].Text == "今日打字  " + host.Stats().Today.ToString("N0") && !menu.Items[0].Enabled,
                     "tray displays the current count as text");
                 var entries = menu.Items.OfType<ToolStripMenuItem>().Skip(1).ToArray();
-                Check(entries.Select(item => item.Text).SequenceEqual(new[] { "打字统计", "词库管理", "设置…", "打开数据文件夹" }),
+                Check(entries.Select(item => item.Text).SequenceEqual(new[] { "打字统计", "词库管理", "设置…" }),
                     "tray menu entries");
                 entries[0].PerformClick();
                 Check(selected == Action.Stats, "tray opens the statistics window");
@@ -81,10 +81,10 @@ namespace HanLin.Tools
                 var frame = (Wpf.FrameworkElement)history.Content;
                 var trend = (WpfControls.DataGrid)frame.FindName("Trend");
                 var total = (WpfControls.TextBlock)frame.FindName("Total");
-                Check(total.Text == host.Stats().Total.ToString("N0") && trend.Items.Count == 14,
-                    "statistics window shows the previous log and 14 calendar days");
+                Check(total.Text == host.Stats().Total.ToString("N0") && trend.Items.Count == 10,
+                    "statistics window starts at the first recorded day");
                 ((WpfControls.Button)frame.FindName("Range30")).RaiseEvent(new Wpf.RoutedEventArgs(WpfControls.Button.ClickEvent));
-                Check(trend.Items.Count == 30, "statistics window can select 30 calendar days");
+                Check(trend.Items.Count == 10, "30-day range preserves the first recorded day");
             }
             finally { history.Close(); }
             using (var manager = new WordWindow(host)) Render(manager, Path.Combine(directory, "words.png"));

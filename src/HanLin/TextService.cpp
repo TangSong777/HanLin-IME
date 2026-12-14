@@ -22,9 +22,13 @@ constexpr int kRelease = 1 << 30;
 constexpr LPARAM kAltContext = 1L << 29;
 constexpr LPARAM kPreviousKeyState = 1L << 30;
 constexpr ULONGLONG kShiftTapTimeout = 500;
+constexpr UINT_PTR kFocusWarmupTimer = 1;
+constexpr UINT kFocusWarmupInterval = 40;
+constexpr DWORD kFocusProbeTimeout = 30;
+constexpr ULONGLONG kFocusWarmupWindow = 5000;
 std::mutex notify_class;
 
-enum class CallResult { Success, SessionRejected, Unavailable };
+enum class CallResult { Success, SessionRejected, NotSent, Unavailable };
 
 class Edit final : public SingleInterface<ITfEditSession> {
  public:
@@ -270,11 +274,14 @@ class TextService final : public ITfTextInputProcessorEx,
     }
     ComPtr<ITfDocumentMgr> focused;
     manager_->GetFocus(&focused);
+    activation_ready_ = true;
     FocusDocument(focused.Get());
+    if (!token_) transport_.WakeIfMissing();
     return S_OK;
   }
 
   HRESULT STDMETHODCALLTYPE Deactivate() override {
+    activation_ready_ = false;
     FocusDocument(nullptr);
     Send(Command::Close);
     token_ = 0;
@@ -498,6 +505,7 @@ class TextService final : public ITfTextInputProcessorEx,
     if (context != context_.Get() || (detached_target_ && detached_target_ != key.detached_target))
       AttachContext(context);
     if (!EnsureSession() && pending_commit_.empty()) return S_OK;
+    if (token_) StopFocusWarmup();
     const bool shift = key.symbol == XK_Shift_L || key.symbol == XK_Shift_R;
     if (key.detached_target || (shift && !composing_)) {
       State state;
@@ -804,7 +812,11 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   void AttachContext(ITfContext* context) {
-    if (context == context_.Get() && !detached_target_) return;
+    if (context == context_.Get() && !detached_target_) {
+      if (!token_ && !warmup_deadline_ && TestContext(context)) StartFocusWarmup();
+      return;
+    }
+    StopFocusWarmup();
     ResetInput();
     Unadvise(context_.Get(), edit_cookie_);
     Unadvise(context_.Get(), layout_cookie_);
@@ -814,10 +826,36 @@ class TextService final : public ITfTextInputProcessorEx,
     if (TestContext(context)) {
       edit_cookie_ = Advise(context, IID_ITfTextEditSink, static_cast<ITfTextEditSink*>(this));
       layout_cookie_ = Advise(context, IID_ITfTextLayoutSink, static_cast<ITfTextLayoutSink*>(this));
-      if (!EnsureSession(false)) transport_.WakeIfMissing();
-      State state;
-      if (Call(Command::Focus, {}, state) == CallResult::Success) UpdateMode(state.ascii);
+      StartFocusWarmup();
     }
+  }
+
+  void StartFocusWarmup() {
+    if (!activation_ready_) return;
+    if (WarmFocusedSession()) return;
+    transport_.WakeIfMissing();
+    if (notify_ && SetTimer(notify_, kFocusWarmupTimer, kFocusWarmupInterval, nullptr))
+      warmup_deadline_ = GetTickCount64() + kFocusWarmupWindow;
+  }
+
+  bool WarmFocusedSession() {
+    if (!EnsureSession(false, kFocusProbeTimeout)) return false;
+    State state;
+    if (Call(Command::Focus, {}, state, kFocusProbeTimeout) != CallResult::Success) return false;
+    UpdateMode(state.ascii);
+    return true;
+  }
+
+  void StopFocusWarmup() {
+    if (warmup_deadline_ && notify_) KillTimer(notify_, kFocusWarmupTimer);
+    warmup_deadline_ = 0;
+  }
+
+  void RetryFocusWarmup() {
+    if (!warmup_deadline_) return;
+    if (GetTickCount64() >= warmup_deadline_ || !TestContext(context_.Get()) ||
+        composing_ || detached_target_ || WarmFocusedSession())
+      StopFocusWarmup();
   }
 
   void SetMode(bool ascii) {
@@ -871,16 +909,17 @@ class TextService final : public ITfTextInputProcessorEx,
     return window && transport_.Call(request, reply, true) && reply.handled;
   }
 
-  bool EnsureSession(bool wake_host = true) {
+  bool EnsureSession(bool wake_host = true, DWORD timeout_override = 0) {
     if (token_) return true;
-    if (GetTickCount64() < retry_after_) return false;
+    const bool wait_for_host = wake_host && GetTickCount64() >= retry_after_;
     Request request;
     const uint64_t window = reinterpret_cast<uintptr_t>(notify_);
     request.args[0] = static_cast<int32_t>(window);
     request.args[1] = static_cast<int32_t>(window >> 32);
     State state;
-    if (!transport_.Call(request, state, wake_host) || !state.session) {
-      if (wake_host) retry_after_ = GetTickCount64() + 400;
+    if (!transport_.Call(request, state, wait_for_host, nullptr, timeout_override) || !state.session) {
+      // Limit expensive waits without skipping a connection to a newly ready host.
+      if (wait_for_host) retry_after_ = GetTickCount64() + 400;
       return false;
     }
     token_ = state.session;
@@ -889,17 +928,19 @@ class TextService final : public ITfTextInputProcessorEx,
     return true;
   }
 
-  CallResult Call(Command command, std::array<int32_t, 6> args, State& state) {
+  CallResult Call(Command command, std::array<int32_t, 6> args, State& state,
+                  DWORD timeout_override = 0) {
     if (!token_) return CallResult::Unavailable;
     Request request{kProtocolVersion, command, token_, args};
-    const bool replied = transport_.Call(request, state,
-        command == Command::Key || command == Command::SetAscii);
+    bool dispatched = false;
+    const bool replied = transport_.Call(request, state, false, &dispatched, timeout_override);
     if (replied && (state.session == token_ || command == Command::Close)) {
       if (!state.has_caret) last_placement_.reset();
       return CallResult::Success;
     }
     last_placement_.reset();
     if (command != Command::Place) token_ = 0;
+    if (!dispatched) return CallResult::NotSent;
     return replied && !state.session ? CallResult::SessionRejected : CallResult::Unavailable;
   }
 
@@ -909,9 +950,9 @@ class TextService final : public ITfTextInputProcessorEx,
     const auto result = Call(command, args, state);
     if (result == CallResult::Success) return true;
     ResetInput(cookie);
-    // An empty session reply rejects the request before input is processed.
-    // A failed round trip can mean that only the reply was lost.
-    return result == CallResult::SessionRejected && EnsureSession() &&
+    // Retry only if the key never left the client or the host rejected its session.
+    // Once a request is sent, a missing reply is not safe to replay.
+    return (result == CallResult::NotSent || result == CallResult::SessionRejected) && EnsureSession() &&
         Call(command, args, state) == CallResult::Success;
   }
 
@@ -924,10 +965,15 @@ class TextService final : public ITfTextInputProcessorEx,
     if (message == WM_NCCREATE) {
       const auto* create = reinterpret_cast<const CREATESTRUCTW*>(param);
       SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    } else if (message == WM_TIMER && word == kFocusWarmupTimer) {
+      const auto service = reinterpret_cast<TextService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+      if (service) service->RetryFocusWarmup();
+      return 0;
     } else if (message == kCandidateAction) {
       const auto service = reinterpret_cast<TextService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
       const auto command = static_cast<Command>(LOWORD(param));
-      if (service && (command == Command::Select || command == Command::Highlight || command == Command::Page))
+      if (service && (command == Command::Select || command == Command::Highlight || command == Command::Page ||
+                      command == Command::CandidatePreference))
         service->CandidateAction(command, HIWORD(param), static_cast<uint32_t>(word));
       return 0;
     }
@@ -959,6 +1005,8 @@ class TextService final : public ITfTextInputProcessorEx,
   std::wstring pending_commit_;
   uint64_t token_ = 0;
   ULONGLONG retry_after_ = 0;
+  ULONGLONG warmup_deadline_ = 0;
+  bool activation_ready_ = false;
   HWND notify_ = nullptr;
   HWND detached_target_ = nullptr;
   TfClientId client_ = TF_CLIENTID_NULL;

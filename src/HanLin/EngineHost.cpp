@@ -12,6 +12,8 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <sstream>
+#include <regex>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -20,6 +22,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace hanlin {
@@ -85,6 +88,69 @@ std::wstring DefaultUserDataDirectory() {
   return app_data.empty() ? std::wstring{} : (app_data / L"HanLin").wstring();
 }
 
+bool AddCandidateFilter(const fs::path& shared, const fs::path& personal) {
+  std::error_code error;
+  if (!fs::exists(shared / L"lua/hanlin_candidate_rules.lua", error)) return !error;
+  const auto path = personal / L"wanxiang.custom.yaml";
+  if (!fs::exists(path, error)) return !error;
+  std::ifstream file(path, std::ios::binary);
+  if (!file) return false;
+  std::string config((std::istreambuf_iterator<char>(file)), {});
+  file.close();
+  const std::regex patch_line(R"((^|\n)patch:[ \t]*(?:#[^\r\n]*)?\r?\n)");
+  if (!std::regex_search(config, patch_line)) return true;
+  const auto newline = config.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+  const auto add = [&](const std::string& section, const std::string& component) {
+    if (config.find(component) != std::string::npos) return false;
+    const std::regex sequence("(^|\n)( +)[\"']?" + section + "[\"']?:[ \t]*(?:#[^\r\n]*)?\r?\n");
+    std::smatch match;
+    if (std::regex_search(config, match, sequence)) {
+      const auto position = static_cast<size_t>(match.position() + match.length());
+      const auto indent = match[2].length();
+      size_t last = position;
+      std::string padding(indent + 2, ' ');
+      for (size_t start = position; start < config.size();) {
+        const auto end = config.find('\n', start);
+        const auto body = config.find_first_not_of(' ', start);
+        if (body == std::string::npos) break;
+        const char token = config[body];
+        if (token != '#' && token != '\r' && token != '\n') {
+          if (token != '-' || body - start < indent) break;
+          padding = config.substr(start, body - start);
+          last = end == std::string::npos ? config.size() : end + 1;
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+      }
+      if (last && config[last - 1] != '\n') {
+        config.insert(last, newline);
+        last += std::char_traits<char>::length(newline);
+      }
+      config.insert(section == "engine/processors" ? position : last, padding + "- \"" + component + "\"" + newline);
+    } else {
+      std::regex_search(config, match, patch_line);
+      config.insert(match.position() + match.length(), "  \"" + section + "/@next\": \"" + component + "\"" + newline);
+    }
+    return true;
+  };
+  const bool processor = add("engine/processors", "lua_processor@*hanlin_candidate_rules*P");
+  const bool filter = add("engine/filters", "lua_filter@*hanlin_candidate_rules*F");
+  if (!processor && !filter) return true;
+  auto backup = path;
+  backup += L".before-candidate-rules";
+  fs::copy_file(path, backup, fs::copy_options::skip_existing, error);
+  if (error) return false;
+  auto pending = path;
+  pending += L".pending";
+  std::ofstream output(pending, std::ios::binary | std::ios::trunc);
+  output << config;
+  output.close();
+  if (output && MoveFileExW(pending.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    return true;
+  DeleteFileW(pending.c_str());
+  return false;
+}
+
 bool PrepareUserData(const std::filesystem::path& shared, const std::filesystem::path& personal,
                      bool deploy) {
   const auto preset = shared / L"preset";
@@ -100,7 +166,7 @@ bool PrepareUserData(const std::filesystem::path& shared, const std::filesystem:
   if (error) return false;
   if (has_preset)
     fs::copy(preset, personal, fs::copy_options::recursive | fs::copy_options::skip_existing, error);
-  return !error;
+  return !error && AddCandidateFilter(shared, personal);
 }
 
 std::string ReadDataRevision(const fs::path& path) {
@@ -269,6 +335,11 @@ class EngineHost {
     return available;
   }
 
+  bool PrepareFirstSession() {
+    prepared_session_ = CreateRimeSession();
+    return prepared_session_ != 0;
+  }
+
   const RimeLeversApi* Levers() const {
     const auto module = api_->find_module("levers");
     return module && module->get_api
@@ -393,7 +464,96 @@ class EngineHost {
       else if (highlight) post(Command::Highlight, *highlight);
       else if (next || scroll_next) post(Command::Page, !(next ? *next : *scroll_next));
     });
+    ui_.candidate_menu = [this](size_t index, POINT point) { CandidateMenu(index, point); };
     tray_ = std::make_unique<TrayIcon>(window, image, directory, shared, personal, enable_tray);
+  }
+
+  void CandidateMenu(size_t index, POINT point) {
+    const auto revision = rendered_menu_revision_;
+    const auto session = sessions_.find(active_);
+    if (!revision || session == sessions_.end() || index >= frame_.candidates.size()) return;
+    const auto target = session->second.notify_window;
+    const auto panel = ui_.panel_hwnd();
+    if (!target || !panel) return;
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    AppendMenuW(menu, MF_STRING, 1, L"提高优先级");
+    AppendMenuW(menu, MF_STRING, 2, L"降低优先级");
+    AppendMenuW(menu, MF_STRING, 3, L"移除此候选");
+    AppendMenuW(menu, MF_STRING, 4, L"恢复默认排序");
+    if (const auto pins = CreatePopupMenu()) {
+      for (UINT i = 1; i <= 9; ++i) {
+        const auto title = L"第 " + std::to_wstring(i) + L" 位";
+        AppendMenuW(pins, MF_STRING, 10 + i, title.c_str());
+      }
+      if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(pins), L"固定位置")) DestroyMenu(pins);
+    }
+    const auto action = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                        point.x, point.y, panel, nullptr);
+    DestroyMenu(menu);
+    if (action && revision == rendered_menu_revision_)
+      PostMessageW(target, kCandidateAction, revision, MAKELPARAM(
+          static_cast<WORD>(Command::CandidatePreference), static_cast<WORD>(index | (action << 8))));
+  }
+
+  bool ChangeCandidatePreference(RimeSessionId id, int value) {
+    const auto index = static_cast<size_t>(value & 0xff);
+    const int action = value >> 8;
+    if (index >= frame_.candidates.size() || !api_->get_input)
+      return false;
+    const auto* input = api_->get_input(id);
+    if (!input) return false;
+    const std::string code(input), word = Utf8(frame_.candidates[index].text);
+    const auto valid = [](const std::string& field) {
+      return !field.empty() && field.find_first_of("\t\r\n") == std::string::npos;
+    };
+    if (!valid(code) || !valid(word)) return false;
+    const auto path = fs::path(personal_) / L"hanlin_candidate_rules.tsv";
+    const auto lock_path = fs::path(personal_) / L".hanlin-candidate-rules.lock";
+    const auto guard = CreateFileW(lock_path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_HIDDEN, nullptr);
+    if (guard == INVALID_HANDLE_VALUE) return false;
+    auto stage = path;
+    stage += L".tmp";
+    std::vector<std::string> records;
+    int weight = 0, pin = 0;
+    {
+      std::ifstream source(path, std::ios::binary);
+      for (std::string line; std::getline(source, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        std::istringstream fields(line);
+        std::string key, text;
+        int stored_weight = 0, stored_pin = 0;
+        if (std::getline(fields, key, '\t') && std::getline(fields, text, '\t') &&
+            (fields >> stored_weight >> stored_pin) && key == code) {
+          if (text == word) {
+            weight = stored_weight;
+            pin = stored_pin;
+            continue;
+          }
+          if (action >= 11 && action <= 19 && stored_pin == action - 10) {
+            records.push_back(key + "\t" + text + "\t" + std::to_string(stored_weight) + "\t0");
+            continue;
+          }
+        }
+        records.push_back(std::move(line));
+      }
+    }
+    if (action == 1 || action == 2)
+      weight = std::clamp(std::clamp(weight, -100, 100) + (action == 1 ? 5 : -5), -100, 100);
+    else if (action == 3) { weight = -1000; pin = 0; }
+    else if (action == 4) { weight = 0; pin = 0; }
+    else if (action >= 11 && action <= 19) { pin = action - 10; if (weight == -1000) weight = 0; }
+    std::ofstream file(stage, std::ios::binary | std::ios::trunc);
+    for (const auto& record : records) file << record << '\n';
+    if (weight || pin) file << code << '\t' << word << '\t' << weight << '\t' << pin << '\n';
+    file.close();
+    const bool saved = file && MoveFileExW(stage.c_str(), path.c_str(),
+                                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!saved) DeleteFileW(stage.c_str());
+    CloseHandle(guard);
+    if (saved) api_->process_key(id, XK_F35, kRimeControlModifier);
+    return saved;
   }
 
   bool HandleTrayMessage(UINT message, WPARAM word, LPARAM data) {
@@ -409,6 +569,11 @@ class EngineHost {
 
   void CheckAutoSync() {
     if (!InputIsIdle() || frame_.composing) return;
+    if (AutoWorkDue(L".hanlin-wanxiang-checked", L".hanlin-wanxiang-attempt",
+                    L".hanlin-wanxiang-auto-off", std::chrono::hours(24))) {
+      LaunchAutoWork(L"update-lexicon");
+      return;
+    }
     std::error_code error;
     if (!fs::is_regular_file(personal_ / L".hanlin-sync.json", error) ||
         fs::exists(personal_ / L".hanlin-auto-sync-off", error) || error)
@@ -422,8 +587,25 @@ class EngineHost {
     std::string last;
     if (std::getline(stamp, last) && last == day) return;
     stamp.close();
-    const auto attempted = fs::last_write_time(personal_ / L".hanlin-auto-sync-attempt", error);
-    if (!error && fs::file_time_type::clock::now() - attempted < std::chrono::minutes(10)) return;
+    if (!AutoWorkDue(nullptr, L".hanlin-auto-sync-attempt", nullptr, std::chrono::hours(24))) return;
+    LaunchAutoWork(L"sync");
+  }
+
+  bool AutoWorkDue(const wchar_t* stamp, const wchar_t* attempt, const wchar_t* disabled,
+                   std::chrono::hours interval) const {
+    std::error_code error;
+    if (disabled && (fs::exists(personal_ / disabled, error) || error)) return false;
+    const auto now = fs::file_time_type::clock::now();
+    if (stamp) {
+      const auto checked = fs::last_write_time(personal_ / stamp, error);
+      if (!error && now - checked < interval) return false;
+    }
+    const auto attempted = fs::last_write_time(personal_ / attempt, error);
+    return error || now - attempted >= std::chrono::minutes(10);
+  }
+
+  void LaunchAutoWork(const wchar_t* action) {
+    std::error_code error;
     const auto script = install_directory_ / L"Sync-HanLin.ps1";
     if (!fs::is_regular_file(script, error)) return;
     wchar_t programs[MAX_PATH]{};
@@ -439,7 +621,7 @@ class EngineHost {
     }
     const auto quote = [](const std::wstring& arg) { return L"\"" + arg + L"\""; };
     auto arguments = quote(pwsh.wstring()) + L" -NoProfile -NonInteractive -File " +
-        quote(script.wstring()) + L" sync -Automatic -UserData " + quote(personal_.wstring()) +
+        quote(script.wstring()) + L" " + action + L" -Automatic -UserData " + quote(personal_.wstring()) +
         L" -HostPath " + quote((install_directory_ / L"HanLinHost.exe").wstring()) +
         L" -SharedData " + quote(shared_directory_);
     if (show_tray_) arguments += L" -ResumeTray";
@@ -469,7 +651,8 @@ class EngineHost {
     auto& session = it->second;
     session.last_activity = GetTickCount64();
     const bool menu_action = request.command == Command::Select || request.command == Command::Highlight ||
-        request.command == Command::Page || (request.command == Command::Clear && request.args[1]);
+        request.command == Command::Page || request.command == Command::CandidatePreference ||
+        (request.command == Command::Clear && request.args[1]);
     if (menu_action && (active_ != request.session || !session.menu_revision ||
                         session.menu_revision != static_cast<uint32_t>(request.args[1]))) {
       reply.session = request.session;
@@ -552,6 +735,9 @@ class EngineHost {
       case Command::Page:
         handled = api_->process_key(id, request.args[0] ? XK_Page_Up : XK_Page_Down, 0) != 0;
         break;
+      case Command::CandidatePreference:
+        handled = ChangeCandidatePreference(id, request.args[0]);
+        break;
       default:
         return reply;
     }
@@ -628,6 +814,18 @@ class EngineHost {
     uint64_t token = 0;
     if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&token), sizeof(token), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0 ||
         !token || sessions_.count(token)) return {};
+    auto id = std::exchange(prepared_session_, RimeSessionId{});
+    if (!id) id = CreateRimeSession();
+    if (!id) return {};
+    api_->set_option(id, "ascii_mode", global_ascii_ && ascii_);
+    api_->set_option(id, "_inline_preedit", ui_.style().inline_preedit);
+    if (sessions_.empty()) SetTimer(window_, kSweepSessions, kSessionSweepInterval, nullptr);
+    sessions_.emplace(token, Session{id, process, notify, GetTickCount64()});
+    if (!next_menu_revision_) next_menu_revision_ = static_cast<uint32_t>(token);
+    return Snapshot(token, true);
+  }
+
+  RimeSessionId CreateRimeSession() const {
     const auto id = api_->create_session();
     if (!id) return {};
     char schema[128]{};
@@ -637,12 +835,7 @@ class EngineHost {
       api_->destroy_session(id);
       return {};
     }
-    api_->set_option(id, "ascii_mode", global_ascii_ && ascii_);
-    api_->set_option(id, "_inline_preedit", ui_.style().inline_preedit);
-    if (sessions_.empty()) SetTimer(window_, kSweepSessions, kSessionSweepInterval, nullptr);
-    sessions_.emplace(token, Session{id, process, notify, GetTickCount64()});
-    if (!next_menu_revision_) next_menu_revision_ = static_cast<uint32_t>(token);
-    return Snapshot(token, true);
+    return id;
   }
 
   std::string Property(RimeSessionId session, const char* name) {
@@ -894,6 +1087,7 @@ class EngineHost {
   weasel::UI ui_;
   weasel::UI mode_ui_;
   Sessions sessions_;
+  RimeSessionId prepared_session_ = 0;
   State frame_;
   uint64_t active_ = 0;
   uint32_t next_menu_revision_ = 0;
@@ -1062,7 +1256,7 @@ int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& sh
   }
 
   engine.Initialize(shared, personal, false);
-  if (!engine.HasSchema()) return 1;
+  if (!engine.HasSchema() || !engine.PrepareFirstSession()) return 1;
   return RunWindow(image, engine, directory, shared, personal, enable_tray);
 }
 

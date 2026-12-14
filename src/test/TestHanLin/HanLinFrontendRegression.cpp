@@ -276,7 +276,8 @@ bool TestTransport() {
       Check(placement, "placement can clear and recover on the same session");
 }
 
-bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placement_probe, bool activate_window) {
+bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placement_probe, bool activate_window,
+                     HANDLE cold_start, bool focus_warmup) {
   using namespace hanlin;
   using GetFactory = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
   const auto factory_entry = reinterpret_cast<GetFactory>(GetProcAddress(library, "DllGetClassObject"));
@@ -303,6 +304,16 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
 
   ComPtr<ITfThreadMgr> test_manager;
   test_manager.Attach(new ThreadManager(manager.Get(), placement_probe));
+  ComPtr<ITfCompartment> conversion;
+  if (focus_warmup) {
+    ComPtr<ITfCompartmentMgr> compartments;
+    if (FAILED(manager.As(&compartments)) || FAILED(compartments->GetCompartment(
+            GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, &conversion))) return false;
+    VARIANT mode{};
+    mode.vt = VT_I4;
+    mode.lVal = 0;
+    if (FAILED(conversion->SetValue(client, &mode))) return false;
+  }
   if (!CheckResult(service->ActivateEx(test_manager.Get(), client,
       ((tray && !menu_request) || placement_probe) ? 0 : TF_TMF_UIELEMENTENABLEDONLY), "activate test TIP")) return false;
 
@@ -367,6 +378,34 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
       if (!key(vk)) return false;
     return true;
   };
+  if (cold_start) {
+    bool complete = SetEvent(cold_start) != FALSE;
+    if (complete && focus_warmup) {
+      const auto native_mode = [&] {
+        VARIANT mode{};
+        const bool native = SUCCEEDED(conversion->GetValue(&mode)) &&
+            mode.vt == VT_I4 && (mode.lVal & TF_CONVERSIONMODE_NATIVE);
+        VariantClear(&mode);
+        return native;
+      };
+      bool warmed = false;
+      if (!native_mode()) {
+        const auto deadline = GetTickCount64() + 4000;
+        do {
+          MSG message{};
+          while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+          if ((warmed = native_mode())) break;
+          Sleep(10);
+        } while (GetTickCount64() < deadline);
+      }
+      complete = Check(warmed, "focus opens a session after the host starts, before any keyboard event");
+    }
+    complete = complete && keys_for("NIHAO1") && store->text == L"你好";
+    service->Deactivate();
+    document->Pop(TF_POPF_ALL);
+    manager->Deactivate();
+    return Check(complete, "first spelling survives delayed host startup and commits once");
+  }
   auto host_key = [&](UINT vk, std::initializer_list<UINT> held = {}, bool release = false,
                       LPARAM flags = 0) {
     const auto result = send_key(vk, held, release, flags);
@@ -641,19 +680,25 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
 
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  const std::wstring_view option = argc == 3 ? argv[2] : L"";
+  const std::wstring_view option = argc >= 3 ? argv[2] : L"";
+  const bool warmup = option == L"--focus-warmup";
+  const bool cold = argc == 4 && (option == L"--cold-start" || warmup);
   const bool menu_request = option == L"--tray-init";
   const bool placement = option == L"--placement" || option == L"--overlay";
   const bool tray = option == L"--tray" || menu_request;
-  if (argc != 2 && !tray && !placement) {
-    std::fputs("Usage: HanLinFrontendRegression.exe <HanLinTip.dll> [--tray | --tray-init | --placement | --overlay]\n"
+  if (argc != 2 && !(argc == 3 && (tray || placement)) && !cold) {
+    std::fputs("Usage: HanLinFrontendRegression.exe <HanLinTip.dll> "
+               "[--tray | --tray-init | --placement | --overlay | --cold-start <event> | --focus-warmup <event>]\n"
                "Start HanLinHost with an isolated --user-data before running this probe.\n", stderr);
     return 2;
   }
   if (!CheckResult(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "COM apartment")) return 2;
   const auto library = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
-  const bool transport = tray || placement || TestTransport();
-  const bool text = library && TestTextService(library, tray, menu_request, placement, option == L"--placement");
+  const auto start = cold ? OpenEventW(EVENT_MODIFY_STATE, FALSE, argv[3]) : nullptr;
+  const bool transport = tray || placement || cold || TestTransport();
+  const bool text = library && (!cold || start) &&
+      TestTextService(library, tray, menu_request, placement, option == L"--placement", start, warmup);
+  if (start) CloseHandle(start);
   if (library) FreeLibrary(library);
   CoUninitialize();
   return transport && text ? 0 : 1;
