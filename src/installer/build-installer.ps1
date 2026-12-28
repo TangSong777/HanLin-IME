@@ -10,7 +10,7 @@
 [CmdletBinding()]
 param(
     [switch]$SkipCompile,
-    [string]$BuildRoot = (Join-Path $PSScriptRoot '..\output'),
+    [string]$BuildRoot = (Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\IME\output'),
     [string]$RimeSourceDir,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version,
     [string]$OutputDir = (Join-Path $PSScriptRoot 'output')
@@ -34,7 +34,10 @@ $installer = Join-Path $root 'HanLin.iss'
 $packageVersion = if ($Version) { $Version } else { Get-HanLinVersion $installer }
 $packageName = "HanLin-Setup-$packageVersion.exe"
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
-$stage = Join-Path $output ('stage-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+$stageRoot = if ($PSBoundParameters.ContainsKey('OutputDir')) { $output } else {
+    Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\IME\installer'
+}
+$stage = Join-Path $stageRoot ('stage-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $payload = Join-Path $stage 'payload'
 $data = Join-Path $payload 'data'
 $preset = Join-Path $data 'preset'
@@ -111,7 +114,8 @@ foreach ($name in 'default.custom.yaml','wanxiang.custom.yaml','custom_phrase.tx
 }
 Copy-PayloadFile (Join-Path $src 'LICENSE.txt') (Join-Path $payload 'licenses\Weasel.txt')
 Copy-PayloadFile (Join-Path $repo 'reference\librime-reference\LICENSE') (Join-Path $payload 'licenses\librime.txt')
-foreach ($name in 'wanxiang-CC-BY-4.0.txt','octagram-LGPL-3.0.txt') {
+Copy-PayloadFile (Join-Path $repo 'LICENSE') (Join-Path $payload 'licenses\GPL-3.0.txt')
+foreach ($name in 'wanxiang-CC-BY-4.0.txt','octagram-LGPL-3.0.txt','engine-plugins.txt') {
     Copy-PayloadFile (Join-Path $repo "rime-config\licenses\$name") (Join-Path $payload "licenses\$name")
 }
 
@@ -145,7 +149,7 @@ foreach ($folder in $data, (Join-Path $data 'build')) {
         throw "寒淋方案或其依赖清单异常：$folder"
     }
 }
-foreach ($name in 'default.yaml','wanxiang.schema.yaml','wanxiang.table.bin','wanxiang.prism.bin',
+foreach ($name in 'default.yaml','wanxiang.schema.yaml','wanxiang.table.bin','wanxiang.prism.bin','wanxiang.correction.bin',
     'wanxiang_reverse.table.bin','wanxiang_reverse.reverse.bin','hanlin.yaml') {
     if ((Get-Item -LiteralPath (Join-Path $data "build\$name")).Length -eq 0) { throw "安装包缺少编译产物 $name。" }
 }
@@ -174,6 +178,7 @@ if (-not $iscc) {
 }
 if (-not $iscc) { throw '找不到 ISCC.exe，请先安装 Inno Setup 6.6 或更新版本。' }
 
+[void][IO.Directory]::CreateDirectory($output)
 & $iscc "/DPayloadDir=$payload" "/DMyAppVersion=$packageVersion" "/O$output" $installer
 if ($LASTEXITCODE -ne 0) { throw "安装包编译失败，退出码 $LASTEXITCODE。" }
 $package = Get-Item -LiteralPath (Join-Path $output $packageName)

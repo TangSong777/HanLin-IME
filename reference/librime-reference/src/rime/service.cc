@@ -45,7 +45,11 @@ bool Session::CommitComposition() {
 void Session::ClearComposition() {
   if (!engine_)
     return;
-  engine_->context()->AbortComposition();
+  // A host reset (including loss of focus) ends the previous text context.
+  // Normal commits use Context::Clear and retain their continuation.
+  auto* ctx = engine_->context();
+  ctx->commit_history().clear();
+  ctx->AbortComposition();
 }
 
 void Session::ApplySchema(Schema* schema) {

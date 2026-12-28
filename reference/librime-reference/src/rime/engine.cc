@@ -131,6 +131,8 @@ void ConcreteEngine::OnOptionUpdate(Context* ctx, const string& option) {
   if (!ctx)
     return;
   LOG(INFO) << "updated option: " << option;
+  if (option == "ascii_mode" && ctx->get_option(option))
+    ctx->commit_history().clear();
   // apply new option to active segment
   if (ctx->IsComposing()) {
     ctx->RefreshNonConfirmedComposition();

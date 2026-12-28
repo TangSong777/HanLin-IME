@@ -101,6 +101,8 @@ class EditDistanceCorrector : public Corrector, public Prism {
                       uint32_t dict_file_checksum = 0,
                       uint32_t schema_file_checksum = 0);
 
+  bool BuildPinyin(const Syllabary& syllabary, const Script* script,
+                    uint32_t dict_file_checksum, uint32_t schema_file_checksum);
   RIME_DLL void ToleranceSearch(const Prism& prism,
                                 const string& key,
                                 corrector::Corrections* results,

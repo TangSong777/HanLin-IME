@@ -430,27 +430,42 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry, int commits) {
 bool UserDictionary::UpdateEntry(const DictEntry& entry,
                                  int commits,
                                  const string& new_entry_prefix) {
-  return UpdateEntry(entry, commits, new_entry_prefix, false);
+  return UpdateEntry(entry, commits, new_entry_prefix, WriteMode::Update);
 }
 
-bool UserDictionary::AddEntry(const DictEntry& entry) {
-  return UpdateEntry(entry, 1, "", true);
+bool UserDictionary::AddEntry(const DictEntry& entry, bool provisional) {
+  return UpdateEntry(entry, provisional ? 0 : 1, "", WriteMode::AddIfAbsent);
+}
+
+bool UserDictionary::RelearnEntry(const DictEntry& entry, bool provisional) {
+  // A LevelDB read cannot see a queued erase in the current transaction.
+  // Write a fresh value directly so old counts never bleed into the new word.
+  return UpdateEntry(entry, provisional ? 0 : 1, "", WriteMode::Relearn);
+}
+
+bool UserDictionary::ResetEntry(const DictEntry& entry) {
+  string code(entry.custom_code);
+  if (code.empty() && !TranslateCodeToString(entry.code, &code))
+    return false;
+  if (entry.text.empty() || code.empty() || !loaded() || readonly())
+    return false;
+  return db_->Erase(code + '\t' + entry.text);
 }
 
 bool UserDictionary::UpdateEntry(const DictEntry& entry,
                                  int commits,
                                  const string& new_entry_prefix,
-                                 bool only_if_absent) {
+                                 WriteMode mode) {
   string code_str(entry.custom_code);
   if (code_str.empty() && !TranslateCodeToString(entry.code, &code_str))
     return false;
   string key(code_str + '\t' + entry.text);
   string value;
   UserDbValue v;
-  if (db_->Fetch(key, &value)) {
-    if (only_if_absent)
-      return false;
+  if (mode != WriteMode::Relearn && db_->Fetch(key, &value)) {
     v.Unpack(value);
+    if (mode == WriteMode::AddIfAbsent && (v.commits != 0 || commits == 0))
+      return false;
     if (v.tick > tick_) {
       v.tick = tick_;  // fix abnormal timestamp
     }

@@ -68,6 +68,7 @@ class Syllabifier {
                                   Prism& prism,
                                   SyllableGraph* graph);
   RIME_DLL void EnableCorrection(Corrector* corrector);
+  void PreferFullSpellings() { prefer_full_spelling_ = true; }
   void EnableDynamicNumeric() { enable_dynamic_numeric_ = true; }
   void EnableDynamicSymbols() { enable_dynamic_symbols_ = true; }
   void SetDynamicPunctuation(const vector<string>* spellings) {
@@ -82,6 +83,7 @@ class Syllabifier {
   string delimiters_;
   bool enable_completion_ = false;
   bool strict_spelling_ = false;
+  bool prefer_full_spelling_ = false;
   bool enable_dynamic_numeric_ = false;
   bool enable_dynamic_symbols_ = false;
   const vector<string>* dynamic_punctuation_ = nullptr;

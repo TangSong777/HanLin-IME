@@ -40,6 +40,7 @@ class WeaselPanel
   BEGIN_MSG_MAP(WeaselPanel)
   MESSAGE_HANDLER(WM_CREATE, OnCreate)
   MESSAGE_HANDLER(WM_DESTROY, OnDestroy)
+  MESSAGE_HANDLER(kFrameReady, OnTimerMessage)
   MESSAGE_HANDLER(WM_TIMER, OnTimerMessage)
   MESSAGE_HANDLER(WM_SETTINGCHANGE, OnSettingChange)
   MESSAGE_HANDLER(WM_APP + 0x517, OnAvoidCandidate)
@@ -98,15 +99,13 @@ class WeaselPanel
   void DoPaint(CDCHandle dc);
   bool GetIsReposition() { return m_istorepos; }
   void RedrawWindow();
+  void RenderPanel(RECT caret, int hover, const weasel::UI::SurfaceSink& sink);
 
-  static VOID CALLBACK OnTimer(_In_ HWND hwnd,
-                               _In_ UINT uMsg,
-                               _In_ UINT_PTR idEvent,
-                               _In_ DWORD dwTime);
   static const int AUTOREV_TIMER = 20240315;
-  static UINT_PTR ptimer;
 
  private:
+  const weasel::UI::SurfaceSink* surface_sink_ = nullptr;
+  int surface_hover_ = -1;
   template <typename T>
   int DPI_SCALE(T t) {
     return (int)(t * dpiScaleLayout);
@@ -248,6 +247,9 @@ class WeaselPanel
   float bar_scale_ = 1.0;
   float dpiScaleLayout = 1.0f;
   bool motion_enabled_ = false;
+  static constexpr UINT kFrameReady = WM_APP + 0x518;
+  PTP_WORK frame_work_ = nullptr;
+  bool frame_pending_ = false;
   bool motion_timer_running_ = false;
   int hover_target_ = -1;
   std::array<float, MAX_CANDIDATES_COUNT> hover_amounts_{};
@@ -257,6 +259,8 @@ class WeaselPanel
   float caret_from_ = 0;
   float caret_target_ = 0;
   ULONGLONG caret_motion_start_ = 0;
+  ULONGLONG tip_motion_start_ = 0;
+  POINT tip_from_{}, tip_target_{};
   struct CaretSideBearings {
     bool measured = false;
     float leading = 0;

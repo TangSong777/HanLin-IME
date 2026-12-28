@@ -139,6 +139,20 @@ bool DictCompiler::Compile(const path& schema_file) {
   if (build_table_from_source && (options_ & kRebuildTable)) {
     rebuild_table = true;
   }
+  if (!rebuild_prism && !schema_file.empty()) {
+    Config schema;
+    bool enabled = false;
+    if (schema.LoadFromFile(schema_file) &&
+        schema.GetBool("hanlin_correction/enabled", &enabled) && enabled) {
+      auto file = prism_->file_path();
+      file.replace_extension("");
+      file.replace_extension(".correction.bin");
+      Prism correction(file);
+      rebuild_prism = !correction.Exists() || !correction.Load() ||
+          correction.dict_file_checksum() != dict_file_checksum ||
+          correction.schema_file_checksum() != schema_file_checksum;
+    }
+  }
   if (options_ & kRebuildPrism) {
     rebuild_prism = true;
   }
@@ -326,11 +340,8 @@ bool DictCompiler::BuildPrism(const path& schema_file,
       }
     }
 
-#if 0
-    // build corrector
-    bool enable_correction = false; // Avoid if initializer to comfort compilers
-    if (config.GetBool("translator/enable_correction", &enable_correction) &&
-        enable_correction) {
+    bool enabled = false;
+    if (config.GetBool("hanlin_correction/enabled", &enabled) && enabled) {
       path corrector_path(prism_->file_path());
       corrector_path.replace_extension("");
       corrector_path.replace_extension(".correction.bin");
@@ -340,13 +351,12 @@ bool DictCompiler::BuildPrism(const path& schema_file,
       if (correction_->Exists()) {
         correction_->Remove();
       }
-      if (!correction_->Build(syllabary, &script,
+      if (!correction_->BuildPinyin(syllabary, &script,
                          dict_file_checksum, schema_file_checksum) ||
           !correction_->Save()) {
         return false;
       }
     }
-#endif
   }
   if ((options_ & kDump) && !script.empty()) {
     path dump_path(prism_->file_path());

@@ -19,6 +19,7 @@ namespace HanLin.Tools
         internal readonly string DirectoryPath, Shared, Preset;
         internal readonly WordStore Words;
         private readonly string executable;
+        internal string Executable { get { return executable; } }
         private readonly bool noTray;
         private readonly bool liveProfile;
 

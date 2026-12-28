@@ -35,7 +35,44 @@ bool ContextualTranslation::Replenish() {
     }
   }
   AppendToCache(queue);
+  if (first_batch_) {
+    first_batch_ = false;
+    PromoteContextMatch();
+  }
   return !cache_.empty();
+}
+
+void ContextualTranslation::PromoteContextMatch() {
+  // Each source is already ranked. Only the leading user block can hide a
+  // stronger dictionary match. Keep all remaining entries in their old order.
+  if (!grammar_ || cache_.empty() || cache_.front()->type() != "user_phrase")
+    return;
+  const auto user = As<Phrase>(cache_.front());
+  if (user->start() != 0 || user->end() != input_.size() ||
+      user->entry().quality_len != input_.size())
+    return;
+  auto first_system = std::find_if(cache_.begin(), cache_.end(), [](const auto& cand) {
+    return cand->type() != "user_phrase";
+  });
+  if (first_system == cache_.end() || (*first_system)->type() != "phrase")
+    return;
+  const auto word = As<Phrase>(*first_system);
+  if (word->start() != user->start() || word->end() != user->end() ||
+      word->entry().quality_len != user->entry().quality_len ||
+      word->code().size() != user->code().size())
+    return;
+
+  // Require both a clear combined lead and independent evidence from the
+  // preceding text. Frequency alone or an end-of-sentence bonus cannot win.
+  constexpr double kMinLogLead = 0.5;
+  if (word->weight() <= user->weight() + kMinLogLead)
+    return;
+  const double match = grammar_->Query(preceding_text_, word->text(), false);
+  if (match <= 0)
+    return;
+  const double previous = grammar_->Query(preceding_text_, user->text(), false);
+  if (match > previous + kMinLogLead)
+    cache_.splice(cache_.begin(), cache_, first_system);
 }
 
 an<Phrase> ContextualTranslation::Evaluate(an<Phrase> phrase) {

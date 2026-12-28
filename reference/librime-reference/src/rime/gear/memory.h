@@ -43,7 +43,7 @@ class Memory {
                                       const Segment& seg);
   bool StartSession();
   bool FinishSession();
-  bool DiscardSession();
+  virtual bool DiscardSession();
 
   Dictionary* dict() const { return dict_.get(); }
   UserDictionary* user_dict() const { return user_dict_.get(); }

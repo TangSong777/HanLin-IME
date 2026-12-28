@@ -1,3 +1,4 @@
+#include "CandidateMenu.h"
 #include "TsfObjects.h"
 #include "TrayIcon.h"
 #include "WanxiangLexicon.h"
@@ -15,12 +16,16 @@
 #include <sstream>
 #include <regex>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -30,12 +35,14 @@ namespace {
 
 constexpr wchar_t kHostWindowClass[] = L"HanLinEngineHost";
 constexpr UINT kPresent = WM_APP + 1;
+constexpr UINT kCaretLocationChanged = WM_APP + 63;
 constexpr UINT kPauseForSync = WM_APP + 2;
 constexpr UINT kReloadUiPreferences = WM_APP + 3;
 constexpr UINT_PTR kSweepSessions = 1;
 constexpr UINT_PTR kCheckAutoSync = 2;
 constexpr UINT kSessionSweepInterval = 60000;
 constexpr UINT kAutoSyncCheckInterval = 120000;
+constexpr int32_t kRimeLockModifier = 1 << 1;
 constexpr int32_t kRimeControlModifier = 1 << 2;
 constexpr char kSchema[] = "wanxiang";
 constexpr wchar_t kDataRevision[] = L"hanlin-data.revision";
@@ -246,12 +253,43 @@ int StopRunningHost(bool only_if_idle = false) {
   return wait == WAIT_OBJECT_0 ? 0 : 1;
 }
 
+// Per-session deduplication. An explicit reset invalidates the response,
+// but retains the high-water mark so an old key cannot be executed again.
+class InputHistory {
+ public:
+  bool Empty() const { return !last_.request_id; }
+
+  bool TryReplay(const Request& request, State& reply) const {
+    if (request.request_id > last_.request_id) return false;
+    if (cached_ && request.request_id == last_.request_id &&
+        request.command == last_.command && request.args == last_.args)
+      reply = *cached_;
+    else
+      reply.session = request.session;
+    return true;
+  }
+
+  void Remember(const Request& request, const State& reply) {
+    last_ = request;
+    cached_ = reply;
+  }
+
+  void Invalidate() { cached_.reset(); }
+
+ private:
+  Request last_{};
+  std::optional<State> cached_;
+};
+
 struct Session {
   RimeSessionId rime;
   DWORD process;
   HWND notify_window;
   ULONGLONG last_activity;
   uint32_t menu_revision = 0;
+  InputHistory history;
+  std::string pending_snapshot;
+  bool fresh = true;
 };
 
 HWND ClientWindow(int32_t low, int32_t high) {
@@ -267,9 +305,241 @@ bool IsOwnedClientWindow(HWND window, DWORD process) {
       GetClassNameW(window, name, 64) && std::wstring_view(name) == kClientWindowClass;
 }
 
+// Keep file opens, antivirus scans and writes off the input/UI thread.
+// Only dates and aggregate character counts cross the thread boundary.
+class TypingLog {
+ public:
+  void Start(const fs::path& profile) {
+    worker_ = std::thread([this, path = profile / L"stats.log"] {
+      bool newline = false;
+      {
+        std::ifstream history(path, std::ios::binary | std::ios::ate);
+        if (history && history.tellg() > 0) {
+          history.seekg(-1, std::ios::end);
+          newline = history.get() != '\n';
+        }
+      }
+      std::map<std::string, uint64_t> batch;
+      for (;;) {
+        {
+          std::unique_lock lock(mutex_);
+          changed_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+          if (pending_.empty()) return;
+          pending_.swap(batch);
+        }
+        std::ofstream log(path, std::ios::binary | std::ios::app);
+        if (log) {
+          if (newline) log << '\n';
+          for (const auto& [day, count] : batch) log << day << '\t' << count << '\n';
+          newline = false;
+        }
+        batch.clear();
+      }
+    });
+  }
+
+  void Add(const char* day, uint64_t count) {
+    {
+      std::lock_guard lock(mutex_);
+      pending_[day] += count;
+    }
+    changed_.notify_one();
+  }
+
+  ~TypingLog() {
+    if (!worker_.joinable()) return;
+    {
+      std::lock_guard lock(mutex_);
+      stopping_ = true;
+    }
+    changed_.notify_one();
+    worker_.join();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::map<std::string, uint64_t> pending_;
+  bool stopping_ = false;
+  std::thread worker_;
+};
+
+static void FillCandidates(weasel::Context& context, const State& state, bool show_preedit) {
+  if (show_preedit && !state.preedit.empty()) {
+    context.preedit.str = state.preedit;
+    weasel::TextAttribute cursor;
+    cursor.range.cursor = static_cast<int>((std::min)(static_cast<size_t>(state.caret), state.preedit.size()));
+    context.preedit.attributes.push_back(cursor);
+  }
+  context.cinfo.currentPage = static_cast<int>(state.page);
+  context.cinfo.is_last_page = state.last_page;
+  context.cinfo.highlighted = static_cast<int>(state.selection);
+  for (size_t i = 0; i < state.candidates.size(); ++i) {
+    const auto& item = state.candidates[i];
+    context.cinfo.candies.emplace_back().str = item.text;
+    auto& comment = context.cinfo.comments.emplace_back();
+    if (!CandidateMenu::IsDetail(state, i)) comment.str = item.comment;
+    context.cinfo.labels.emplace_back().str = item.label;
+  }
+}
+
+// The popup thread owns its windows, menu and graphics resources. Only the
+// newest display snapshot crosses threads. Commits stay on the engine thread.
+class PopupRenderer {
+ public:
+  ~PopupRenderer() {
+    if (worker_.joinable()) {
+      SetEvent(stop_);
+      worker_.join();
+    }
+    if (stop_) CloseHandle(stop_);
+    if (changed_) CloseHandle(changed_);
+  }
+
+  void Start(const weasel::UIStyle& style) {
+    if (!stop_ || !changed_) throw std::runtime_error("popup event creation failed");
+    SetStyle(style);
+    worker_ = std::thread([this] {
+      const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+      Run();
+      if (SUCCEEDED(initialized)) CoUninitialize();
+    });
+  }
+
+  void SetStyle(const weasel::UIStyle& style) {
+    std::lock_guard lock(mutex_);
+    style_ = style;
+    SetEvent(changed_);
+  }
+
+  void Submit(const State& state, HWND target, RECT caret, int flags, bool dirty) {
+    Frame next{state, target, caret, flags, dirty};
+    std::lock_guard lock(mutex_);
+    if (!state.composing && !visible_) return;
+    visible_ = state.composing;
+    if (pending_ && pending_->dirty) next.dirty = true;
+    pending_ = std::move(next);
+    SetEvent(changed_);
+  }
+
+ private:
+  struct Frame {
+    State state;
+    HWND target;
+    RECT caret;
+    int flags;
+    bool dirty;
+  };
+
+  void Run() {
+    Surface surface;
+    HANDLE events[] = {stop_, changed_};
+    for (;;) {
+      const auto wait = MsgWaitForMultipleObjectsEx(2, events, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+      if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) return;
+      if (wait == WAIT_OBJECT_0 + 1) {
+        std::optional<Frame> frame;
+        std::optional<weasel::UIStyle> style;
+        {
+          std::lock_guard lock(mutex_);
+          frame.swap(pending_);
+          style.swap(style_);
+        }
+        if (style) {
+          surface.ui_.style() = *style;
+          surface.ui_.Refresh();
+        }
+        if (frame) surface.Present(*frame);
+      }
+      MSG message{};
+      for (int i = 0; i < 32 && PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE); ++i) {
+        if (message.message == WM_QUIT) return;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+      }
+    }
+  }
+
+  HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  HANDLE changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  std::mutex mutex_;
+  std::optional<Frame> pending_;
+  std::optional<weasel::UIStyle> style_;
+  bool visible_ = false;
+  std::thread worker_;
+
+  struct Surface {
+    weasel::UI ui_;
+    hanlin::CandidateMenu candidate_menu_;
+    HWND target_ = nullptr;
+    uint32_t rendered_menu_revision_ = 0;
+
+    Surface() {
+      ui_.InServer() = true;
+      ui_.SetUICallBack([this](size_t* select, size_t* highlight, bool* next, bool* scroll_next) {
+        if (!rendered_menu_revision_) return;
+        const auto window = target_;
+        if (!window) return;
+        const auto post = [&](Command command, size_t value) {
+          PostMessageW(window, kCandidateAction, rendered_menu_revision_,
+                       MAKELPARAM(static_cast<WORD>(command), static_cast<WORD>(value)));
+        };
+        if (select) post(Command::Select, *select);
+        else if (highlight) post(Command::Highlight, *highlight);
+        else if (next || scroll_next) post(Command::Page, !(next ? *next : *scroll_next));
+      });
+      ui_.candidate_menu = [this](size_t index, POINT point) { CandidateMenu(index, point); };
+    }
+
+    void CandidateMenu(size_t index, POINT point) {
+      const auto revision = rendered_menu_revision_;
+      const auto target = target_;
+      if (!revision) return;
+      const auto panel = ui_.panel_hwnd();
+      if (!target || !panel) return;
+      candidate_menu_.Show(panel, point, index, [this, target, revision, index](unsigned action) {
+        if (revision == rendered_menu_revision_)
+          PostMessageW(target, kCandidateAction, revision, MAKELPARAM(
+              static_cast<WORD>(Command::CandidatePreference), static_cast<WORD>(index | (action << 8))));
+      });
+    }
+
+    void Present(const Frame& frame) {
+      const auto& state = frame.state;
+      const auto placement_flags = frame.flags;
+      target_ = frame.target;
+      if (state.menu_revision != rendered_menu_revision_ || !state.composing)
+        candidate_menu_.Update(state);
+      if (!state.composing) {
+        rendered_menu_revision_ = 0;
+        ui_.Hide();
+        return;
+      }
+      const bool needs_window = !ui_.panel_hwnd();
+      if (needs_window && !ui_.Create(nullptr)) return;
+      if (frame.dirty || needs_window || !ui_.IsShown() || state.menu_revision != rendered_menu_revision_) {
+        weasel::Context context;
+        FillCandidates(context, state, !(placement_flags & kInlinePlacement) &&
+            (!state.inline_preedit || (placement_flags & kDetachedPlacement)));
+        weasel::Status status;
+        status.composing = state.composing;
+        status.ascii_mode = state.ascii;
+        ui_.Update(context, status);
+      }
+      ui_.UpdateInputPosition(frame.caret, (placement_flags & kCenterPlacement) != 0);
+      ui_.Show();
+      rendered_menu_revision_ = state.menu_revision;
+    }
+
+  };
+};
+
 class EngineHost {
  public:
   ~EngineHost() {
+    active_host_ = nullptr;
+    for (auto hook : caret_hooks_)
+      if (hook) UnhookWinEvent(hook);
     Finalize();
     if (module_) FreeLibrary(module_);
   }
@@ -308,6 +578,7 @@ class EngineHost {
   }
 
   void Finalize() {
+    FlushRelearned();
     if (initialized_) api_->finalize();
     initialized_ = false;
   }
@@ -333,6 +604,34 @@ class EngineHost {
     const bool available = id && std::string_view(id) == kSchema;
     api_->config_close(&schema);
     return available;
+  }
+
+  // Run the real filter chain against an isolated preview profile. No key
+  // is confirmed and this process does not open the desktop transport.
+  int PreviewPinyin(const fs::path& profile) {
+    std::ifstream source(profile / L"pinyin.txt");
+    std::string input;
+    if (!std::getline(source, input) || input.empty() || input.size() > 96 ||
+        input.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != std::string::npos)
+      return 2;
+    auto id = CreateRimeSession();
+    if (!id) return 1;
+    api_->set_option(id, "ascii_mode", false);
+    sessions_.emplace(1, Session{id, GetCurrentProcessId(), nullptr, GetTickCount64()});
+    if (!api_->set_input(id, input.c_str())) return 1;
+    auto state = Snapshot(1, true);
+    std::ostringstream report;
+    report << input << "\n";
+    for (auto& candidate : state.candidates) report << Utf8(candidate.text) << "\n";
+    report << "\n" << Property(id, "hanlin_paths");
+    api_->clear_composition(id);
+    api_->destroy_session(id);
+    sessions_.clear();
+    const auto bytes = report.str();
+    DWORD sent = 0;
+    return WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), bytes.data(),
+                     static_cast<DWORD>(bytes.size()), &sent, nullptr) &&
+           sent == bytes.size() ? 0 : 1;
   }
 
   bool PrepareFirstSession() {
@@ -425,17 +724,22 @@ class EngineHost {
 
   void ReloadUiPreferences() {
     ReadStyle();
-    ui_.Refresh();
-    mode_ui_.style() = ui_.style();
+    popup_.SetStyle(style_);
+    mode_ui_.style() = style_;
   }
 
   void AttachWindow(HWND window, HINSTANCE image, const fs::path& directory,
                     const std::wstring& shared, const std::wstring& personal, bool enable_tray) {
     window_ = window;
+    active_host_ = this;
     install_directory_ = directory;
     shared_directory_ = shared;
     show_tray_ = enable_tray;
     SetTimer(window, kCheckAutoSync, kAutoSyncCheckInterval, nullptr);
+    const DWORD events[] = {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND};
+    for (size_t i = 0; i < std::size(events); ++i)
+      caret_hooks_[i] = SetWinEventHook(events[i], events[i], nullptr, CaretLocationEvent,
+          0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     ReadStyle();
     RimeConfig schema{};
     if (api_->schema_open(kSchema, &schema)) {
@@ -443,57 +747,75 @@ class EngineHost {
       record_stats_ = api_->config_get_bool(&schema, "stats_enabled", &enabled) && enabled;
       api_->config_close(&schema);
     }
-    if (record_stats_) {
-      std::ifstream history(fs::path(personal_) / L"stats.log", std::ios::binary | std::ios::ate);
-      if (history && history.tellg() > 0) {
-        history.seekg(-1, std::ios::end);
-        stats_needs_newline_ = history.get() != '\n';
-      }
-    }
-    ui_.InServer() = true;
-    ui_.SetUICallBack([this](size_t* select, size_t* highlight, bool* next, bool* scroll_next) {
-      if (!rendered_menu_revision_) return;
-      const auto session = sessions_.find(active_);
-      if (session == sessions_.end() || !session->second.notify_window) return;
-      const auto window = session->second.notify_window;
-      const auto post = [&](Command command, size_t value) {
-        PostMessageW(window, kCandidateAction, rendered_menu_revision_,
-                     MAKELPARAM(static_cast<WORD>(command), static_cast<WORD>(value)));
-      };
-      if (select) post(Command::Select, *select);
-      else if (highlight) post(Command::Highlight, *highlight);
-      else if (next || scroll_next) post(Command::Page, !(next ? *next : *scroll_next));
-    });
-    ui_.candidate_menu = [this](size_t index, POINT point) { CandidateMenu(index, point); };
+    if (record_stats_) typing_log_.Start(personal_);
+    popup_.Start(style_);
     tray_ = std::make_unique<TrayIcon>(window, image, directory, shared, personal, enable_tray);
   }
 
-  void CandidateMenu(size_t index, POINT point) {
-    const auto revision = rendered_menu_revision_;
-    const auto session = sessions_.find(active_);
-    if (!revision || session == sessions_.end() || index >= frame_.candidates.size()) return;
-    const auto target = session->second.notify_window;
-    const auto panel = ui_.panel_hwnd();
-    if (!target || !panel) return;
-    const auto menu = CreatePopupMenu();
-    if (!menu) return;
-    AppendMenuW(menu, MF_STRING, 1, L"提高优先级");
-    AppendMenuW(menu, MF_STRING, 2, L"降低优先级");
-    AppendMenuW(menu, MF_STRING, 3, L"移除此候选");
-    AppendMenuW(menu, MF_STRING, 4, L"恢复默认排序");
-    if (const auto pins = CreatePopupMenu()) {
-      for (UINT i = 1; i <= 9; ++i) {
-        const auto title = L"第 " + std::to_wstring(i) + L" 位";
-        AppendMenuW(pins, MF_STRING, 10 + i, title.c_str());
+  // Use the same lock and atomic replacement as the preferences window. Always
+  // re-read inside the lock so a new pin or weight wins over an old reset.
+  template <class Edit>
+  bool EditCandidateRules(Edit edit) {
+    const auto path = fs::path(personal_) / L"hanlin_candidate_rules.tsv";
+    const auto lock_path = fs::path(personal_) / L".hanlin-candidate-rules.lock";
+    const auto guard = CreateFileW(lock_path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
+                                  FILE_ATTRIBUTE_HIDDEN, nullptr);
+    if (guard == INVALID_HANDLE_VALUE) return false;
+    std::unique_ptr<void, decltype(&CloseHandle)> lock(guard, CloseHandle);
+    std::vector<std::string> records;
+    std::error_code error;
+    if (fs::exists(path, error)) {
+      std::ifstream source(path, std::ios::binary);
+      if (!source) return false;
+      for (std::string line; std::getline(source, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        records.push_back(std::move(line));
       }
-      if (!AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(pins), L"固定位置")) DestroyMenu(pins);
+      if (!source.eof() || source.bad()) return false;
     }
-    const auto action = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                                        point.x, point.y, panel, nullptr);
-    DestroyMenu(menu);
-    if (action && revision == rendered_menu_revision_)
-      PostMessageW(target, kCandidateAction, revision, MAKELPARAM(
-          static_cast<WORD>(Command::CandidatePreference), static_cast<WORD>(index | (action << 8))));
+    if (error) return false;
+    if (!edit(records)) return true;
+    auto stage = path;
+    stage += L".tmp";
+    std::ofstream file(stage, std::ios::binary | std::ios::trunc);
+    for (const auto& record : records) file << record << '\n';
+    file.close();
+    const bool saved = file && MoveFileExW(stage.c_str(), path.c_str(),
+                                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!saved) DeleteFileW(stage.c_str());
+    return saved;
+  }
+
+  void RestoreRelearned(RimeSessionId id) {
+    const auto learned = Property(id, "hanlin_relearned");
+    if (!learned.empty()) {
+      std::istringstream words(learned);
+      for (std::string word; std::getline(words, word, '\t');)
+        if (!word.empty()) pending_restores_.insert(word);
+      api_->set_property(id, "hanlin_relearned", "");
+    }
+    FlushRelearned();
+  }
+
+  // All sessions share the profile. Retry a busy settings file on the next
+  // commit, including when the originating application has already closed.
+  void FlushRelearned() {
+    if (pending_restores_.empty()) return;
+    const bool saved = EditCandidateRules([&](std::vector<std::string>& records) {
+      const auto end = std::remove_if(records.begin(), records.end(), [&](const std::string& line) {
+        std::istringstream fields(line);
+        std::string key, text, mode;
+        int weight = 0, pin = 0;
+        if (!std::getline(fields, key, '\t') || !std::getline(fields, text, '\t') ||
+            !(fields >> weight >> pin) || !pending_restores_.count(text)) return false;
+        fields >> mode;
+        return weight == -1000 || (weight == 0 && pin == 0 && mode == "relearn");
+      });
+      if (end == records.end()) return false;
+      records.erase(end, records.end());
+      return true;
+    });
+    if (saved) pending_restores_.clear();
   }
 
   bool ChangeCandidatePreference(RimeSessionId id, int value) {
@@ -508,52 +830,51 @@ class EngineHost {
       return !field.empty() && field.find_first_of("\t\r\n") == std::string::npos;
     };
     if (!valid(code) || !valid(word)) return false;
-    const auto path = fs::path(personal_) / L"hanlin_candidate_rules.tsv";
-    const auto lock_path = fs::path(personal_) / L".hanlin-candidate-rules.lock";
-    const auto guard = CreateFileW(lock_path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                                  FILE_ATTRIBUTE_HIDDEN, nullptr);
-    if (guard == INVALID_HANDLE_VALUE) return false;
-    auto stage = path;
-    stage += L".tmp";
-    std::vector<std::string> records;
-    int weight = 0, pin = 0;
-    {
-      std::ifstream source(path, std::ios::binary);
-      for (std::string line; std::getline(source, line);) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (action == 6 || action == 7) {
+      if (!(frame_.correction_mask & (uint64_t{1} << index))) return false;
+      api_->set_property(id, "hanlin_action", ((action == 6 ? "-" : "+") + word).c_str());
+      return api_->process_key(id, XK_F35, kRimeControlModifier) != 0;
+    }
+    if (action < 1 || (action > 4 && action < 11) || action > 19) return false;
+    const bool saved = EditCandidateRules([&](std::vector<std::string>& records) {
+      int weight = 0, pin = 0;
+      std::vector<std::string> retained;
+      for (auto& line : records) {
         std::istringstream fields(line);
         std::string key, text;
         int stored_weight = 0, stored_pin = 0;
         if (std::getline(fields, key, '\t') && std::getline(fields, text, '\t') &&
             (fields >> stored_weight >> stored_pin) && key == code) {
           if (text == word) {
-            weight = stored_weight;
+            weight = stored_weight == -1000 ? 0 : stored_weight;
             pin = stored_pin;
             continue;
           }
           if (action >= 11 && action <= 19 && stored_pin == action - 10) {
-            records.push_back(key + "\t" + text + "\t" + std::to_string(stored_weight) + "\t0");
-            continue;
+            line = key + "\t" + text + "\t" + std::to_string(stored_weight) + "\t0";
           }
         }
-        records.push_back(std::move(line));
+        retained.push_back(std::move(line));
       }
+      records = std::move(retained);
+      if (action == 3) {
+        records.push_back(code + "\t" + word + "\t0\t0\trelearn");
+      } else if (action != 4) {
+        if (action >= 11) pin = action - 10;
+        else weight = std::clamp(std::clamp(weight, -100, 100) + (action == 1 ? 5 : -5), -100, 100);
+        if (weight || pin)
+          records.push_back(code + "\t" + word + "\t" + std::to_string(weight) + "\t" + std::to_string(pin));
+      }
+      return true;
+    });
+    if (!saved) return false;
+    if (action == 3) {
+      pending_restores_.erase(word);
+      api_->highlight_candidate_on_current_page(id, index);
+      api_->set_property(id, "hanlin_reset_candidate", word.c_str());
     }
-    if (action == 1 || action == 2)
-      weight = std::clamp(std::clamp(weight, -100, 100) + (action == 1 ? 5 : -5), -100, 100);
-    else if (action == 3) { weight = -1000; pin = 0; }
-    else if (action == 4) { weight = 0; pin = 0; }
-    else if (action >= 11 && action <= 19) { pin = action - 10; if (weight == -1000) weight = 0; }
-    std::ofstream file(stage, std::ios::binary | std::ios::trunc);
-    for (const auto& record : records) file << record << '\n';
-    if (weight || pin) file << code << '\t' << word << '\t' << weight << '\t' << pin << '\n';
-    file.close();
-    const bool saved = file && MoveFileExW(stage.c_str(), path.c_str(),
-                                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    if (!saved) DeleteFileW(stage.c_str());
-    CloseHandle(guard);
-    if (saved) api_->process_key(id, XK_F35, kRimeControlModifier);
-    return saved;
+    api_->process_key(id, XK_F35, kRimeControlModifier);
+    return true;
   }
 
   bool HandleTrayMessage(UINT message, WPARAM word, LPARAM data) {
@@ -650,6 +971,22 @@ class EngineHost {
     if (it == sessions_.end() || it->second.process != process) return reply;
     auto& session = it->second;
     session.last_activity = GetTickCount64();
+    // A lost reply can be retried after traffic from another app or a layout update.
+    const bool tracked = request.request_id && (request.command == Command::Key ||
+        request.command == Command::SetAscii || request.command == Command::Select);
+    if (tracked && session.history.TryReplay(request, reply)) return reply;
+    if (request.command == Command::Key || request.command == Command::Blur ||
+        request.command == Command::Clear || request.command == Command::Select) {
+      session.fresh = false;
+      session.pending_snapshot.clear();
+    }
+    auto& result = Execute(request, session, it, reply);
+    if (tracked) session.history.Remember(request, result);
+    return result;
+  }
+
+  State& Execute(const Request& request, Session& session,
+                 std::map<uint64_t, Session>::iterator it, State& reply) {
     const bool menu_action = request.command == Command::Select || request.command == Command::Highlight ||
         request.command == Command::Page || request.command == Command::CandidatePreference ||
         (request.command == Command::Clear && request.args[1]);
@@ -667,6 +1004,9 @@ class EngineHost {
         RemoveSession(it);
         return reply;
       case Command::Blur:
+        // A focus boundary must retire the spelling even without a preceding Clear.
+        session.history.Invalidate();
+        api_->clear_composition(id);
         if (active_ == request.session) Blur();
         session.menu_revision = 0;
         return reply = Snapshot(request.session, handled);
@@ -674,9 +1014,77 @@ class EngineHost {
         SetActive(request.session);
         if (global_ascii_) api_->set_option(id, "ascii_mode", ascii_);
         break;
+      case Command::RestoreChunk: {
+        // Version 3 keeps the fixed request layout. A partial transfer never
+        // changes the engine. Only a complete, ordered snapshot is applied.
+        const uint32_t info = static_cast<uint32_t>(request.args[4]);
+        const size_t offset = info & 0xffff, length = (info >> 16) & 0xff;
+        auto& pending = session.pending_snapshot;
+        if (!session.fresh || session.menu_revision || api_->get_option(id, "ascii_mode") ||
+            !length || length > kChunkBytes || offset != pending.size() ||
+            offset + length > kSnapshotBytes || (info >> 25)) {
+          pending.clear();
+          return reply;
+        }
+        for (size_t i = 0; i < length; ++i) {
+          const auto byte = static_cast<unsigned char>(
+              static_cast<uint32_t>(request.args[i / 4]) >> (8 * (i % 4)));
+          if (byte < 32 || byte > 126) {
+            pending.clear();
+            return reply;
+          }
+          pending.push_back(static_cast<char>(byte));
+        }
+        if (!(info & kLastChunk)) {
+          reply.session = request.session;
+          reply.handled = true;
+          return reply;
+        }
+        session.fresh = false;
+        api_->set_property(id, "hanlin_restore", pending.c_str());
+        const bool valid = Property(id, "hanlin_snapshot") == pending;
+        pending.clear();
+        if (!valid) api_->clear_composition(id);
+        return reply = Snapshot(request.session, valid);
+      }
+      case Command::RestoreSpelling: {
+        // Restore raw input only into a fresh session, without simulating keys.
+        if (!session.fresh || !session.history.Empty() || session.menu_revision ||
+            !RIME_API_AVAILABLE(api_, set_input) || api_->get_option(id, "ascii_mode")) return reply;
+        std::string spelling;
+        session.fresh = false;
+        for (size_t i = 0; i < kLegacySpellingBytes; ++i) {
+          const auto ch = static_cast<unsigned char>(
+              static_cast<uint32_t>(request.args[i / 4]) >> (8 * (i % 4)));
+          if (!ch) break;
+          if (ch < 'a' || ch > 'z') return reply;
+          spelling.push_back(static_cast<char>(ch));
+        }
+        if (spelling.empty() || !api_->set_input(id, spelling.c_str())) return reply;
+        return reply = Snapshot(request.session, true);
+      }
+      case Command::RenderPanel:
+        RenderPanel(request, reply);
+        return reply;
+      case Command::MoveModeTip: {
+        reply.session = request.session;
+        const LONG x = request.args[0], y = request.args[1];
+        if (active_ != request.session || x == LONG_MAX || y == LONG_MIN) return reply;
+        const RECT caret{x, y - 1, x + 1, y};
+        if (!input_host::RectTouchesMonitor(caret)) return reply;
+        if (mode_tip_anchor_) {
+          mode_tip_anchor_ = caret;
+          mode_tip_centered_ = false;
+        } else if (mode_ui_.IsCountingDown()) {
+          mode_follow_ = caret;
+          SchedulePresent();
+        }
+        return reply;
+      }
       case Command::Place:
         return reply = Place(request);
       case Command::Clear:
+        session.history.Invalidate();
         api_->clear_composition(id);
         break;
       case Command::SetAscii: {
@@ -699,7 +1107,10 @@ class EngineHost {
           handled = false;
           break;
         }
-        if (request.args[0] == XK_BackSpace && request.args[1] == kRimeControlModifier) {
+        // Rime matches editing bindings exactly. Caps Lock affects letters only.
+        const bool backspace = request.args[0] == XK_BackSpace;
+        const auto modifiers = backspace ? request.args[1] & ~kRimeLockModifier : request.args[1];
+        if (backspace && modifiers == kRimeControlModifier) {
           // Rime's schema default only removes one syllable. Clear the full
           // composition here so local or synced schemas cannot change this shortcut.
           RIME_STRUCT(RimeStatus, status);
@@ -710,13 +1121,13 @@ class EngineHost {
           }
           if (handled) api_->clear_composition(id);
         } else {
-          handled = api_->process_key(id, request.args[0], request.args[1]) != 0;
+          handled = api_->process_key(id, request.args[0], modifiers) != 0;
         }
         if (shift || global_ascii_) {
           const bool mode = api_->get_option(id, "ascii_mode") != 0;
           show_mode_tip = shift && mode != before && !(request.args[2] & 1);
           if (global_ascii_) {
-            if (ui_.style().ssf_enabled && !shift && mode != ascii_)
+            if (style_.ssf_enabled && !shift && mode != ascii_)
               api_->set_option(id, "ascii_mode", ascii_);
             else
               ascii_ = mode;
@@ -752,6 +1163,7 @@ class EngineHost {
     state.menu_revision = session.menu_revision;
     if (active_ == request.session) {
       if (show_mode_tip) {
+        mode_follow_.reset();
         const int32_t feedback = request.args[request.command == Command::SetAscii ? 1 : 2];
         const LONG x = request.args[3], y = request.args[4];
         const RECT caret{x, y - 1, x + 1, y};
@@ -773,10 +1185,19 @@ class EngineHost {
     present_scheduled_ = false;
     if (active_ && active_ == frame_.session) {
       if (tray_) tray_->UpdateMode(frame_.ascii);
-      Present(frame_);
+      const auto session = sessions_.find(active_);
+      const auto target = session == sessions_.end() ? nullptr : session->second.notify_window;
+      if (has_caret_ && frame_.composing)
+        popup_.Submit(frame_, target, caret_, placement_flags_, frame_changed_);
+      else
+        popup_.Submit({}, nullptr, {}, 0, false);
+      frame_changed_ = false;
       if (mode_tip_anchor_) {
         ShowModeTip(frame_.ascii, *mode_tip_anchor_, mode_tip_centered_);
         mode_tip_anchor_.reset();
+      } else if (mode_follow_) {
+        if (mode_ui_.IsCountingDown()) FollowCaret(*mode_follow_);
+        mode_follow_.reset();
       }
     }
   }
@@ -800,6 +1221,10 @@ class EngineHost {
 
   Sessions::iterator RemoveSession(Sessions::iterator it) {
     if (it->first == active_) Blur();
+    // Keep shared dictionaries resident across the last editor closing.
+    // Never reuse a session that has seen input or per-application options.
+    if (sessions_.size() == 1 && !prepared_session_)
+      prepared_session_ = CreateRimeSession();
     api_->destroy_session(it->second.rime);
     const auto next = sessions_.erase(it);
     if (sessions_.empty()) KillTimer(window_, kSweepSessions);
@@ -818,7 +1243,7 @@ class EngineHost {
     if (!id) id = CreateRimeSession();
     if (!id) return {};
     api_->set_option(id, "ascii_mode", global_ascii_ && ascii_);
-    api_->set_option(id, "_inline_preedit", ui_.style().inline_preedit);
+    api_->set_option(id, "_inline_preedit", style_.inline_preedit);
     if (sessions_.empty()) SetTimer(window_, kSweepSessions, kSessionSweepInterval, nullptr);
     sessions_.emplace(token, Session{id, process, notify, GetTickCount64()});
     if (!next_menu_revision_) next_menu_revision_ = static_cast<uint32_t>(token);
@@ -858,18 +1283,40 @@ class EngineHost {
     return api_->process_key(session, XK_space, 0) != 0;
   }
 
+  static std::map<std::string, std::wstring> CorrectionHints(const std::string& paths) {
+    std::map<std::string, std::wstring> hints;
+    std::istringstream lines(paths);
+    for (std::string line; std::getline(lines, line);) {
+      std::istringstream fields(line);
+      std::string word, cost, edits, visible;
+      if (!std::getline(fields, word, '\t') || !std::getline(fields, cost, '\t') ||
+          !std::getline(fields, edits, '\t') || !std::getline(fields, visible)) continue;
+      auto& hint = hints[word];
+      if (visible == "1") {
+        std::istringstream changes(edits);
+        std::string edit;
+        while (changes >> edit) {
+          hint += hint.empty() ? L"纠错  " : L"  ";
+          hint += Wide(edit);
+        }
+      }
+    }
+    return hints;
+  }
+
   State Snapshot(uint64_t token, bool handled) {
     const auto id = sessions_.at(token).rime;
     State state;
     state.session = token;
     state.handled = handled;
     state.ascii = api_->get_option(id, "ascii_mode") != 0;
-    state.inline_preedit = ui_.style().inline_preedit;
+    state.inline_preedit = style_.inline_preedit;
     state.has_caret = active_ == token && has_caret_;
     RIME_STRUCT(RimeCommit, commit);
     if (api_->get_commit(id, &commit)) {
       state.commit = Wide(commit.text);
       api_->free_commit(&commit);
+      if (!state.commit.empty()) RestoreRelearned(id);
       if (record_stats_ && !state.commit.empty()) {
         SYSTEMTIME date{};
         GetLocalTime(&date);
@@ -878,12 +1325,7 @@ class EngineHost {
                       static_cast<unsigned>(date.wMonth), static_cast<unsigned>(date.wDay));
         const auto count = std::count_if(state.commit.begin(), state.commit.end(),
             [](wchar_t ch) { return !IS_LOW_SURROGATE(ch); });
-        std::ofstream log(fs::path(personal_) / L"stats.log", std::ios::binary | std::ios::app);
-        if (log) {
-          if (stats_needs_newline_) log << '\n';
-          log << day << '\t' << count << '\n';
-          stats_needs_newline_ = false;
-        }
+        typing_log_.Add(day, count);
       }
     }
     RIME_STRUCT(RimeContext, context);
@@ -910,6 +1352,9 @@ class EngineHost {
     }
     state.preedit += Wide(std::string_view(suffix));
     state.composing = !state.preedit.empty() || context.menu.num_candidates > 0;
+    if (state.composing && prefix.empty() && suffix.empty() && state.commit.empty())
+      state.snapshot = Wide(Property(id, "hanlin_snapshot"));
+    const auto corrections = CorrectionHints(Property(id, "hanlin_paths"));
     state.last_page = context.menu.is_last_page != 0;
     state.page = static_cast<uint32_t>(context.menu.page_no);
     state.selection = static_cast<uint32_t>(context.menu.highlighted_candidate_index);
@@ -922,7 +1367,15 @@ class EngineHost {
       if (context.select_labels && context.select_labels[i]) label = Wide(context.select_labels[i]);
       else if (i < keys.size()) label = Wide(keys.substr(i, 1));
       else label = std::to_wstring(i + 1);
-      state.candidates.push_back({Wide(candidate.text), Wide(candidate.comment), std::move(label)});
+      std::wstring comment = Wide(candidate.comment);
+      if (!corrections.empty() && candidate.text) {
+        const auto match = corrections.find(candidate.text);
+        if (match != corrections.end()) {
+          state.correction_mask |= uint64_t{1} << i;
+          comment = match->second;
+        }
+      }
+      state.candidates.push_back({Wide(candidate.text), std::move(comment), std::move(label)});
     }
     api_->free_context(&context);
     return state;
@@ -933,9 +1386,9 @@ class EngineHost {
     has_caret_ = false;
     placement_flags_ = 0;
     mode_tip_anchor_.reset();
-    rendered_menu_revision_ = 0;
+    mode_follow_.reset();
+    popup_.Submit({}, nullptr, {}, 0, false);
     frame_ = {};
-    ui_.Hide();
     mode_ui_.Hide();
   }
 
@@ -950,19 +1403,55 @@ class EngineHost {
       present_scheduled_ = PostMessageW(window_, kPresent, 0, 0) != FALSE;
   }
 
+ public:
+  static void CALLBACK CaretLocationEvent(HWINEVENTHOOK, DWORD, HWND source,
+                                          LONG, LONG, DWORD, DWORD) {
+    // Out-of-context hooks run on the installing thread. Keep nonstandard
+    // caret object IDs, but only queue a single read of the latest position.
+    auto host = active_host_;
+    if (!host || !source || host->caret_pending_ || !host->mode_ui_.IsCountingDown()) return;
+    host->caret_pending_ = PostMessageW(host->window_, kCaretLocationChanged, 0, 0) != FALSE;
+  }
+
+  void UpdateModeTipFromSystemCaret() {
+    caret_pending_ = false;
+    if (!mode_ui_.IsCountingDown()) return;
+    const auto foreground = GetForegroundWindow();
+    const auto session = sessions_.find(active_);
+    DWORD owner = 0;
+    const auto thread = GetWindowThreadProcessId(foreground, &owner);
+    if (!thread || session == sessions_.end()) return;
+    if (owner != session->second.process) {
+      GUITHREADINFO info{sizeof(info)};
+      if (!GetGUIThreadInfo(thread, &info) ||
+          !GetWindowThreadProcessId(info.hwndFocus, &owner) || owner != session->second.process) return;
+    }
+    RECT caret{};
+    if (input_host::GetForegroundCaretRect(foreground, 20, caret))
+      FollowCaret(caret);
+  }
+
+  void FollowCaret(const RECT& caret) {
+    if (last_tip_ && last_tip_->x == caret.left && last_tip_->y == caret.bottom) return;
+    last_tip_ = POINT{caret.left, caret.bottom};
+    mode_ui_.UpdateInputPosition(caret, false);
+  }
+
+ private:
+
   State Place(const Request& request) {
     if (active_ != request.session) return {};
     const RECT caret{request.args[0], request.args[1], request.args[2], request.args[3]};
     const bool show_popup = (request.args[4] & kVisiblePlacement) && caret.bottom > caret.top;
-    const int32_t flags = show_popup ? request.args[4] & (kCenterPlacement | kDetachedPlacement) : 0;
+    const int32_t flags = show_popup ? request.args[4] &
+        (kCenterPlacement | kDetachedPlacement | kInlinePlacement) : 0;
     const bool changed = has_caret_ != show_popup || placement_flags_ != flags ||
         !EqualRect(&caret_, &caret);
     caret_ = caret;
     has_caret_ = show_popup;
     if (placement_flags_ != flags) frame_changed_ = true;
     placement_flags_ = flags;
-    if (!show_popup) rendered_menu_revision_ = 0;
-    if (changed || (show_popup && frame_.composing && !ui_.panel_hwnd()))
+    if (changed)
       SchedulePresent();
     State acknowledgement;
     acknowledgement.session = request.session;
@@ -971,56 +1460,50 @@ class EngineHost {
     return acknowledgement;
   }
 
-  void Present(const State& state) {
-    if (!has_caret_ || !state.composing) {
-      rendered_menu_revision_ = 0;
-      ui_.Hide();
-      return;
-    }
-    const bool needs_window = !ui_.panel_hwnd();
-    if (needs_window && !ui_.Create(nullptr)) return;
-    if (frame_changed_ || needs_window || !ui_.IsShown()) {
-      weasel::Context context;
-      if ((!state.inline_preedit || (placement_flags_ & kDetachedPlacement)) && !state.preedit.empty()) {
-        context.preedit.str = state.preedit;
-        weasel::TextAttribute cursor;
-        cursor.range.cursor = static_cast<int>((std::min)(static_cast<size_t>(state.caret), state.preedit.size()));
-        context.preedit.attributes.push_back(cursor);
-      }
-      context.cinfo.currentPage = static_cast<int>(state.page);
-      context.cinfo.is_last_page = state.last_page;
-      context.cinfo.highlighted = static_cast<int>(state.selection);
-      for (const auto& item : state.candidates) {
-        context.cinfo.candies.emplace_back().str = item.text;
-        context.cinfo.comments.emplace_back().str = item.comment;
-        context.cinfo.labels.emplace_back().str = item.label;
-      }
-      weasel::Status status;
-      status.composing = state.composing;
-      status.ascii_mode = state.ascii;
-      ui_.Update(context, status);
-      frame_changed_ = false;
-    }
-    ui_.UpdateInputPosition(caret_, (placement_flags_ & kCenterPlacement) != 0);
-    ui_.Show();
-    rendered_menu_revision_ = state.menu_revision;
+  void RenderPanel(const Request& request, State& reply) {
+    if (active_ != request.session || frame_.session != active_ || !frame_.composing ||
+        !frame_.menu_revision || frame_.menu_revision != static_cast<uint32_t>(request.args[1]) ||
+        frame_.candidates.empty()) return;
+    const LONG x = request.args[2], y = request.args[3];
+    if (x == LONG_MAX || y == LONG_MAX) return;
+    RECT caret{x, y, x + 1, y + 1};
+    if (!input_host::RectTouchesMonitor(caret)) return;
+    inline_ui_.InServer() = true;
+    inline_ui_.style() = style_;
+    weasel::Context context;
+    // SSF artwork can include both strips on a single bitmap.
+    FillCandidates(context, frame_, style_.ssf_enabled);
+    inline_ui_.RenderPanel(context, caret, request.args[0],
+        [&](const void* pixels, int width, int height, const std::vector<RECT>& cells,
+            RECT previous, RECT next) {
+      if (cells.empty() || cells.size() > kMaxCandidates || width <= 0 || height <= 0 ||
+          static_cast<uint64_t>(width) * height > (kPanelLimit - sizeof(PanelHeader)) / 4) return;
+      PanelHeader header{active_, frame_.menu_revision, static_cast<uint32_t>(cells.size()),
+                         width, height, previous, next, {}};
+      std::copy(cells.begin(), cells.end(), header.cells);
+      const size_t bytes = static_cast<size_t>(width) * height * 4;
+      reply.panel.resize(sizeof(header) + bytes);
+      memcpy(reply.panel.data(), &header, sizeof(header));
+      memcpy(reply.panel.data() + sizeof(header), pixels, bytes);
+    });
   }
 
   void ShowModeTip(bool ascii, const RECT& anchor, bool centered) {
     if (!mode_ui_.panel_hwnd()) {
-      mode_ui_.style() = ui_.style();
+      mode_ui_.style() = style_;
       if (!mode_ui_.Create(nullptr)) return;
     }
     weasel::Status status;
     status.ascii_mode = ascii;
     status.show_mode_tip = true;
     mode_ui_.Update({}, status);
+    last_tip_.reset();
     mode_ui_.UpdateInputPosition(anchor, centered);
-    mode_ui_.ShowWithTimeout(3000);
+    mode_ui_.ShowWithTimeout(kModeTipDuration);
   }
 
   void ReadStyle() {
-    auto& style = ui_.style();
+    auto& style = style_;
     const auto preferences = personal_ / L"hanlin-ui.ini";
     style.hanlin_font_pixels = std::clamp(
         static_cast<int>(GetPrivateProfileIntW(L"UI", L"FontPixels", 16, preferences.c_str())), 12, 28);
@@ -1084,25 +1567,31 @@ class EngineHost {
   bool initialized_ = false;
   HWND window_ = nullptr;
   std::unique_ptr<TrayIcon> tray_;
-  weasel::UI ui_;
+  weasel::UIStyle style_;
+  PopupRenderer popup_;
   weasel::UI mode_ui_;
+  weasel::UI inline_ui_;
   Sessions sessions_;
+  std::set<std::string> pending_restores_;
   RimeSessionId prepared_session_ = 0;
   State frame_;
   uint64_t active_ = 0;
   uint32_t next_menu_revision_ = 0;
-  uint32_t rendered_menu_revision_ = 0;
   RECT caret_{};
   bool has_caret_ = false;
   int32_t placement_flags_ = 0;
-  std::optional<RECT> mode_tip_anchor_;
+  std::optional<RECT> mode_tip_anchor_, mode_follow_;
   bool mode_tip_centered_ = true;
   bool record_stats_ = false;
-  bool stats_needs_newline_ = false;
+  TypingLog typing_log_;
   bool frame_changed_ = false;
   bool present_scheduled_ = false;
   bool global_ascii_ = false;
   bool ascii_ = false;
+  HWINEVENTHOOK caret_hooks_[3]{};
+  bool caret_pending_ = false;
+  std::optional<POINT> last_tip_;
+  inline static thread_local EngineHost* active_host_ = nullptr;
 };
 
 LRESULT CALLBACK HostWindow(HWND window, UINT message, WPARAM word, LPARAM data) {
@@ -1114,6 +1603,10 @@ LRESULT CALLBACK HostWindow(HWND window, UINT message, WPARAM word, LPARAM data)
   }
   if (engine && engine->HandleTrayMessage(message, word, data)) return 0;
   if (message == kPauseForSync) return engine && engine->PauseForSync();
+  if (message == kCaretLocationChanged) {
+    if (engine) engine->UpdateModeTipFromSystemCaret();
+    return 0;
+  }
   if (message == kReloadUiPreferences) {
     if (engine) engine->ReloadUiPreferences();
     return 0;
@@ -1453,6 +1946,18 @@ int RunHost(HINSTANCE image) {
     LocalFree(args);
     State state;
     return Client().Call({kProtocolVersion, Command::Health, 0, {}}, state) && state.handled ? 0 : 1;
+  }
+  if (count == 4 && std::wstring_view(args[1]) == L"--preview-pinyin") {
+    const fs::path profile(args[2]), resources(args[3]);
+    LocalFree(args);
+    if (!profile.is_absolute() || !resources.is_absolute() ||
+        !fs::is_regular_file(profile / L"pinyin.txt", runtime_error) ||
+        !fs::is_regular_file(resources / L"build" / L"wanxiang.schema.yaml", runtime_error))
+      return 2;
+    EngineHost engine;
+    if (!engine.Load(directory / L"rime.dll")) return 1;
+    engine.Initialize(resources.wstring(), profile.wstring(), false);
+    return engine.PreviewPinyin(profile);
   }
   if (count == 3 && std::wstring_view(args[1]) == L"--compile-package-data") {
     const fs::path profile(args[2]);

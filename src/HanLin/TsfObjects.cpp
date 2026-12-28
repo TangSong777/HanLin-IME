@@ -111,12 +111,59 @@ bool CandidateElement::Update(ITfContext* context, const State& state) {
 
 HRESULT CandidateElement::QueryInterface(REFIID iid, void** out) {
   if (!out) return E_POINTER;
+  if (iid == __uuidof(ITfIntegratableCandidateListUIElement)) {
+    *out = static_cast<ITfIntegratableCandidateListUIElement*>(this);
+    AddRef();
+    return S_OK;
+  }
   if (iid == IID_ITfUIElement || iid == IID_ITfCandidateListUIElement) {
     *out = static_cast<ITfCandidateListUIElement*>(this);
     AddRef();
     return S_OK;
   }
   return SingleInterface::QueryInterface(iid, out);
+}
+
+HRESULT CandidateElement::SetIntegrationStyle(GUID style) {
+  // GUID_INTEGRATIONSTYLE_SEARCHBOX is declared by ctffunc.h but absent from uuid.lib.
+  static constexpr GUID search_box = {0xe6d1bd11, 0x82f7, 0x4903,
+      {0xae, 0x21, 0x1a, 0x63, 0x97, 0xcd, 0xe2, 0xeb}};
+  if (style != search_box) return E_NOTIMPL;
+  integrated_ = true;
+  return S_OK;
+}
+
+HRESULT CandidateElement::GetSelectionStyle(TfIntegratableCandidateListSelectionStyle* style) {
+  if (!style) return E_POINTER;
+  *style = STYLE_ACTIVE_SELECTION;
+  return S_OK;
+}
+
+HRESULT CandidateElement::OnKeyDown(WPARAM key, LPARAM, BOOL* eaten) {
+  if (!eaten) return E_POINTER;
+  *eaten = FALSE;
+  if (!integrated_ || !action_ || items_.empty()) return S_OK;
+  if (key == VK_UP && selected_ > 0) {
+    *eaten = TRUE;
+    return SetSelection(selected_ - 1);
+  }
+  if (key == VK_DOWN && selected_ + 1 < items_.size()) {
+    *eaten = TRUE;
+    return SetSelection(selected_ + 1);
+  }
+  return S_OK;
+}
+
+HRESULT CandidateElement::ShowCandidateNumbers(BOOL* show) {
+  if (!show) return E_POINTER;
+  *show = TRUE;
+  return S_OK;
+}
+
+HRESULT CandidateElement::FinalizeExactCompositionString() {
+  if (!action_) return E_UNEXPECTED;
+  action_(Command::Clear, 1, menu_revision_);
+  return S_OK;
 }
 
 HRESULT CandidateElement::GetDescription(BSTR* out) { return Bstr(kName, out); }

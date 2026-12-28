@@ -29,7 +29,7 @@ local punctuation_literals = {
   exclam = "!", quotedbl = '"', numbersign = "#", dollar = "$",
   percent = "%", ampersand = "&", parenleft = "(", parenright = ")",
   asterisk = "*", plus = "+", comma = ",", minus = "-", period = ".",
-  slash = "/", colon = ":", semicolon = ";", less = "<", equal = "=",
+  slash = "/", ["/"] = "/", colon = ":", semicolon = ";", less = "<", equal = "=",
   greater = ">", question = "?", at = "@", bracketleft = "[",
   backslash = "\\", bracketright = "]", asciicircum = "^", underscore = "_",
   grave = "`", braceleft = "{", bar = "|", braceright = "}", asciitilde = "~",
@@ -377,6 +377,7 @@ function keypad_input.init(env)
   -- input.
   env.update_connection = context.update_notifier:connect(function(ctx)
     if env.transitioning or ctx:is_composing() then return end
+    env.minus_inserted = false
     set_literal_search_key("")
     if env.tail ~= "" or env.buffer ~= "" or env.literal_only then
       clear_virtual_state()
@@ -388,6 +389,10 @@ function keypad_input.func(key, env)
   local context = env.engine.context
   -- Lock is a state, not a shortcut modifier. Keep Ctrl/Alt/Super untouched.
   local key_repr = key:repr():gsub("CapsLock%+", ""):gsub("Lock%+", "")
+  -- 松键时可能已按下 Shift，主键盘减号会变成下划线。
+  if key:release() and (key_repr:match("minus$") or key_repr:match("underscore$")) then
+    env.minus_inserted = false
+  end
   local has_virtual_input = env.tail ~= "" or env.buffer ~= "" or env.literal_only
   -- Plain letters only need this processor when editing mixed input.
   if not has_virtual_input and key_repr:match("^[a-z]$") then
@@ -450,18 +455,6 @@ function keypad_input.func(key, env)
     return 1
   end
   if wanxiang and calc_input:byte(1) == 96 then return 2 end
-  if wanxiang and not calc_mode and (key_repr == "slash" or key_repr == "/") and context:is_composing() then
-    if mixed then
-      local output = env.buffer .. (context:get_commit_text() or calc_input) .. env.tail
-      env.clear_virtual_state()
-      context:clear()
-      env.engine:commit_text(output .. "/")
-    else
-      context:commit()
-      env.engine:commit_text("/")
-    end
-    return 1
-  end
   -- 主键盘 1–5 选词，万象拼音中的 7/8/9/0 交给原生标调处理。
   local main_digit = key_repr:match("^(%d)$")
   if main_digit then
@@ -550,12 +543,15 @@ function keypad_input.func(key, env)
       local page_start = math.floor(segment.selected_index / page_size) * page_size
       if page_start > 0 then return 2 end        -- 已翻页 -> 上一页
     end
+    -- 连续翻页到首页后只写入一次，松开再按才允许再次写入。
+    if env.minus_inserted then return 1 end
     -- 写进输入串显示 "-"，不直接上屏。
     local input = context.input or ""
     local raw = input .. env.tail
     local position = env.tail_cursor > 0 and (#input + env.tail_cursor)
         or math.max(0, math.min(context.caret_pos or #input, #input))
     env.edit_raw(insert_at(raw, position, "-"), position + 1)
+    env.minus_inserted = true
     return 1
   end
   if mixed and key_repr == "Escape" then
@@ -564,7 +560,7 @@ function keypad_input.func(key, env)
   if env.prefix_cursor ~= nil then
     local raw = env.raw_buffer .. (context.input or "") .. env.tail
     local pos = env.prefix_cursor
-    local value = keypad_literals[key_repr] or (key_repr ~= "apostrophe" and key_repr ~= "slash" and env.punctuation(key_repr)) or
+    local value = keypad_literals[key_repr] or (key_repr ~= "apostrophe" and env.punctuation(key_repr)) or
         (is_letter_or_apostrophe(key_repr) and letter_value(key_repr))
     local handled = true
     if value then raw = insert_at(raw, pos, value); pos = pos + #value
@@ -606,7 +602,7 @@ function keypad_input.func(key, env)
     return 1
   end
   if context:is_composing() then
-    keypad_value = keypad_value or (key_repr ~= "apostrophe" and key_repr ~= "slash" and env.punctuation(key_repr))
+    keypad_value = keypad_value or (key_repr ~= "apostrophe" and env.punctuation(key_repr))
   end
 
   -- Keep the top-row candidate keys as the only numbered candidate selector.

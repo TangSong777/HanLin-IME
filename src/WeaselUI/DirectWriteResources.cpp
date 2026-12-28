@@ -309,3 +309,66 @@ void DirectWriteResources::_SetFontFallback(
   HR(textFormat->SetFontFallback(pFontFallback.Get()));
   decltype(fallbackFontsVector)().swap(fallbackFontsVector);
 }
+
+void DirectWriteResources::SetEmojiFace(IDWriteTextLayout* layout,
+                                        const wchar_t* text, UINT32 length) {
+  if (!layout) return;
+  struct Scalar { unsigned value; UINT32 units; };
+  const auto scalar = [text, length](UINT32 i) -> Scalar {
+    if (i >= length) return {0, 0};
+    const unsigned first = text[i];
+    if (first >= 0xd800 && first <= 0xdbff && i + 1 < length) {
+      const unsigned second = text[i + 1];
+      if (second >= 0xdc00 && second <= 0xdfff)
+        return {0x10000 + ((first - 0xd800) << 10) + second - 0xdc00, 2};
+    }
+    return {first, 1};
+  };
+  const auto pictograph = [](unsigned c) {
+    return (c >= 0x1f000 && c <= 0x1faff) || (c >= 0x231a && c <= 0x231b) ||
+           (c >= 0x23e9 && c <= 0x23f3) || c == 0x23f8 || c == 0x23f9 ||
+           c == 0x23fa || c == 0x25fd || c == 0x25fe ||
+           (c >= 0x2600 && c <= 0x27bf);
+  };
+  const auto regional = [](unsigned c) { return c >= 0x1f1e6 && c <= 0x1f1ff; };
+  const auto key_base = [](unsigned c) { return (c >= L'0' && c <= L'9') || c == L'#' || c == L'*'; };
+  const auto take_modifiers = [&scalar](UINT32 end) {
+    while (const auto next = scalar(end).value) {
+      if (next != 0xfe0f && !(next >= 0x1f3fb && next <= 0x1f3ff) &&
+          !(next >= 0xe0020 && next <= 0xe007f)) break;
+      end += scalar(end).units;
+    }
+    return end;
+  };
+  for (UINT32 start = 0; start < length;) {
+    const auto base = scalar(start);
+    UINT32 end = start + base.units;
+    const auto selector = scalar(end).value;
+    if (selector == 0xfe0e) {
+      start = end + 1;
+      continue;
+    }
+    if (key_base(base.value)) {
+      const auto mark = end + (selector == 0xfe0f);
+      if (scalar(mark).value == 0x20e3)
+        end = mark + 1;
+    } else if (pictograph(base.value) || selector == 0xfe0f) {
+      // Standalone BMP symbols can keep the configured typeface unless
+      // explicitly requested as emoji, or joined with another emoji.
+      const auto modified = take_modifiers(end);
+      const bool joined = scalar(modified).value == 0x200d && pictograph(scalar(modified + 1).value);
+      if (base.value >= 0x10000 || modified > end || joined) {
+        end = modified;
+        if (regional(base.value) && regional(scalar(end).value)) end += scalar(end).units;
+        while (scalar(end).value == 0x200d && pictograph(scalar(end + 1).value))
+          end = take_modifiers(end + 1 + scalar(end + 1).units);
+        layout->SetFontFamilyName(L"Segoe UI Emoji", {start, end - start});
+      }
+      start = end;
+      continue;
+    }
+    if (end > start + base.units)
+      layout->SetFontFamilyName(L"Segoe UI Emoji", {start, end - start});
+    start = end;
+  }
+}

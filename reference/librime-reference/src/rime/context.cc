@@ -8,6 +8,7 @@
 #include <utility>
 #include <rime/candidate.h>
 #include <rime/context.h>
+#include <sstream>
 #include <rime/menu.h>
 #include <rime/segmentation.h>
 
@@ -297,12 +298,56 @@ bool Context::get_option(const string& name) const {
     return false;
 }
 
+// A snapshot describes only the current, uncommitted composition. Partial
+// selections are revalidated against the new session before advancing a
+// segment. A final selection would commit, so it is never replayed.
+static string CompositionSnapshot(const Context& ctx) {
+  const auto& raw = ctx.input();
+  if (raw.empty() || raw.size() > 96 ||
+      raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != string::npos)
+    return {};
+  string snapshot = raw + " " + std::to_string(ctx.caret_pos());
+  for (const auto& seg : ctx.composition()) {
+    if (seg.status < Segment::kSelected) break;
+    if (seg.end >= raw.size() || seg.selected_index >= 256) return {};
+    snapshot += " " + std::to_string(seg.end) + " " + std::to_string(seg.selected_index);
+  }
+  return snapshot.size() <= 384 ? snapshot : string();
+}
+
+static bool RestoreSnapshot(Context* ctx, const string& value) {
+  if (!ctx->input().empty() || value.empty() || value.size() > 384) return false;
+  std::istringstream fields(value);
+  string raw;
+  size_t caret;
+  if (!(fields >> raw >> caret) || raw.size() > 96 || caret > raw.size() ||
+      raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != string::npos)
+    return false;
+  ctx->set_input(raw);
+  size_t end = 0, index = 0, previous = 0;
+  while (fields >> end) {
+    if (!(fields >> index) || index >= 256 || end <= previous ||
+        end >= raw.size() || end > caret || ctx->composition().empty()) return false;
+    auto candidate = ctx->composition().back().GetCandidateAt(index);
+    if (!candidate || candidate->start() != previous || candidate->end() != end ||
+        !ctx->Select(index)) return false;
+    previous = end;
+  }
+  if (caret != ctx->caret_pos()) ctx->set_caret_pos(caret);
+  return CompositionSnapshot(*ctx) == value;
+}
+
 void Context::set_property(const string& name, const string& value) {
+  if (name == "hanlin_restore") {
+    if (input_.empty() && !RestoreSnapshot(this, value)) Clear();
+    return;
+  }
   properties_[name] = value;
   property_update_notifier_(this, name);
 }
 
 string Context::get_property(const string& name) const {
+  if (name == "hanlin_snapshot") return CompositionSnapshot(*this);
   auto it = properties_.find(name);
   if (it != properties_.end())
     return it->second;

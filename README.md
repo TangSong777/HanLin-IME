@@ -4,13 +4,13 @@
 
 寒淋输入法是 Windows 10 / 11 x64 上的本地全拼输入法。以万象拼音 Base 18.2.3 为方案和词库基础，使用 librime 1.17.0 处理拼写、候选和学词，窗体、托盘菜单、设置和词库管理由寒淋提供。安装后可离线打字，换机时可选用自建云同步。
 
-**[下载 2.1.0 安装包](https://github.com/TangSong777/HanLin-IME/releases/download/2.1.0/HanLin-Setup-2.1.0.exe)** · [所有版本与校验文件](https://github.com/TangSong777/HanLin-IME/releases) · [更新日志](CHANGELOG.md)
+**[下载 2.3.0 安装包](https://github.com/TangSong777/HanLin-IME/releases/download/2.3.0/HanLin-Setup-2.3.0.exe)** · [所有版本与校验文件](https://github.com/TangSong777/HanLin-IME/releases) · [更新日志](CHANGELOG.md)
 
 ## 安装和升级
 
 ### 第一次安装
 
-1. 从 Release 下载 `HanLin-Setup-2.1.0.exe`，运行后确认 Windows 的管理员提示。
+1. 从 Release 下载 `HanLin-Setup-2.3.0.exe`，运行后确认 Windows 的管理员提示。
 2. 安装完成后按 `Win+空格`，选择「寒淋输入法」。
 3. 在记事本输入 `nihaowoshi`。拼音栏显示 `ni'hao'wo'shi`，按空格提交首选。在有文本输入框的地方短按 `Shift` 可在寒淋的中文和英文模式间切换；桌面、按钮、列表等没有输入框的位置短按 `Shift` 不会切换，按键照常交给系统。
 
@@ -19,12 +19,12 @@
 安装包的校验值见同一个 Release 中的 `SHA256SUMS.txt`。在下载目录运行以下命令，将输出与文件中的 SHA-256 比对。
 
 ```powershell
-Get-FileHash .\HanLin-Setup-2.1.0.exe -Algorithm SHA256
+Get-FileHash .\HanLin-Setup-2.3.0.exe -Algorithm SHA256
 ```
 
 ### 覆盖升级
 
-直接运行 2.1.0 安装包覆盖原程序。安装器给新版 TSF 组件使用独立文件名，已打开的应用可以继续持有原组件。如果某个应用还在用旧版输入法，重开该应用即可。用户目录可从托盘菜单的「打开数据文件夹」查看，默认是 `%APPDATA%\HanLin`。
+直接运行 2.3.0 安装包覆盖原程序。新版后台兼容旧前端，但新版前端需要新版后台；若自行配置了后台启动路径，请同步更新。安装器给新版 TSF 组件使用独立文件名，已打开的应用可以继续持有原组件。如果某个应用还在用旧版输入法，重开该应用即可。用户目录可从托盘菜单的「打开数据文件夹」查看，默认是 `%APPDATA%\HanLin`。
 
 | 原有内容 | 升级后 |
 | --- | --- |
@@ -52,9 +52,15 @@ Get-FileHash .\HanLin-Setup-2.1.0.exe -Algorithm SHA256
 | 小键盘数字和运算符 | 按键面原义参与输入，可和拼音组成同一条候选 |
 
 - **混合输入**　输入 `keai`，用小键盘打 `258`，再打 `shenmi`，可以整句提交「可爱258神秘」。
-- **标点与拼音**　第一页的 `-`、组合时用 `Shift+-` 输入的 `_` 都会留在拼音栏里。`/` 会提交正在组合的内容并附上斜杠。需要 ASCII 小数点时可用小键盘 `.`。
+- **标点与拼音**　第一页的 `-`、组合时用 `Shift+-` 输入的 `_` 都会留在拼音栏里。`/` 也可留在拼音栏中，继续编辑和选词。需要 ASCII 小数点时可用小键盘 `.`。
 - **英文**　中文模式可使用随附的常用英文词、个人短语及补全。英文模式下，普通键交给 Windows，使用美国键盘布局时按该布局输入。应用快捷键和 `F1`–`F12` 仍由应用接收。
 - **计算与查询**　输入大写 `V` 加算式，例如 `V(1+2)*4`，按空格上屏结果。输入 `` ` `` 加部件拼音可反查汉字，输入 `orq` 可查看日期。
+
+## 整句纠错和重学
+
+- 试打 `qingbangwodakkaizhegewenjian`，多按的 `k` 仍留在拼音栏中，候选可给出「请帮我打开这个文件」。右键可查看纠错说明，记住或忽略本次纠错。
+- 在「设置 → 纠错」调整强度、错误类型、学习开关和搜索上限，或使用离线测试。
+- 右键移除候选后，可以分开选字重新组成该词两次，或用其他编码选一次整词。也可在「词库管理」取消「待重学」。
 
 ## 词库、统计和云同步
 
@@ -82,7 +88,7 @@ Get-FileHash .\HanLin-Setup-2.1.0.exe -Algorithm SHA256
 
 构建需要 PowerShell 7、Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、CMake、Ninja、Boost 1.82 和 .NET Framework 4.8 构建环境。制作安装包需要 Inno Setup 6.6 或更新版本。
 
-在同系列已安装的寒淋中可以取得带 Lua、语法模型和混合输入支持的 `rime.dll`，通过 `-EngineDll` 传给构建脚本。也可以从仓库中的 [librime 源码](reference/librime-reference) 及所需插件构建对应的 x64 引擎。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
+请从寒淋 2.3.0 安装目录取得支持整句纠错索引的 `rime.dll`（不能使用 2.2.0 的引擎），通过 `-EngineDll` 传给构建脚本。也可以从仓库中的 [librime 源码](reference/librime-reference) 及所需插件构建对应的 x64 引擎。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
 
 ```powershell
 pwsh -NoProfile -File .\src\build-hanlin.ps1 -EngineDll 'C:\Program Files\HanLin\rime.dll' -BuildRegression
@@ -95,6 +101,7 @@ pwsh -NoProfile -File .\src\installer\build-installer.ps1
 
 - 寒淋应用代码及基于小狼毫的候选渲染代码采用 GPL-3.0。 [项目许可证](LICENSE) · [小狼毫](https://github.com/rime/weasel)
 - librime 输入引擎采用 BSD-3-Clause。 [librime 1.17.0](https://github.com/rime/librime/tree/1.17.0)
+- 引擎包含 librime-lua、Lua 5.4.7、librime-predict 和 librime-octagram。插件及 Lua 的声明见 [引擎组件许可](rime-config/licenses/engine-plugins.txt)，octagram 插件使用 GPL v3，区别于下方的语法模型。
 - 万象拼音 Base 18.2.3 和万象词库由 amzxyz 与贡献者维护，按 CC BY 4.0 使用。寒淋调整了全拼配置、词表与 Lua 组件。 [上游版本](https://github.com/amzxyz/rime-wanxiang/releases/tag/v18.2.3) · [词库授权范围](https://github.com/amzxyz/rime-wanxiang-data/blob/main/LICENSE-SCOPE.md)
 - 字级语法模型 `zh-hans-t-essay-bgc.gram` 采用 LGPL-3.0。 [模型与许可证](https://github.com/lotem/rime-octagram-data/tree/hans)
 

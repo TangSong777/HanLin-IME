@@ -3,6 +3,8 @@
 #include "ModeTipPlacement.h"
 
 #include <utility>
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 #include <ShellScalingApi.h>
 #include <VersionHelpers.hpp>
 #include <WeaselIPCData.h>
@@ -417,6 +419,14 @@ void WeaselPanel::Refresh() {
     CDCHandle dc = GetDC();
     m_layout->DoLayout(dc, pDWR);
     ReleaseDC(dc);
+    if (surface_sink_) {
+      hover_amounts_.fill(0);
+      if (surface_hover_ >= 0 && surface_hover_ < m_candidateCount)
+        hover_amounts_[surface_hover_] = 1.0f;
+      m_octx = m_ctx;
+      DoPaint(nullptr);
+      return;
+    }
     _ResizeWindow();
     _RepositionWindow();
     // The SSF path owns an alpha-composited surface. Unlike the stock path it
@@ -564,7 +574,6 @@ LRESULT WeaselPanel::OnLeftClickedUp(UINT uMsg,
   const auto target = _CandidateAt({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
   ::KillTimer(m_hWnd, AUTOREV_TIMER);
   bar_scale_ = 1.0;
-  ptimer = 0;
   if (pressed && pressed == target && _UICallback) {
     auto index = *pressed;
     m_mouse_entry = false;
@@ -669,26 +678,11 @@ LRESULT WeaselPanel::OnLeftClickedDown(UINT uMsg,
     if (pressed_candidate_) {
       bar_scale_ = 0.8f;
       RedrawWindow();
-      ptimer = UINT_PTR(this);
-      ::SetTimer(m_hWnd, AUTOREV_TIMER, 1000, &WeaselPanel::OnTimer);
+      ::SetTimer(m_hWnd, AUTOREV_TIMER, 1000, nullptr);
     }
   }
   bHandled = true;
   return 0;
-}
-
-UINT_PTR WeaselPanel::ptimer = 0;
-VOID CALLBACK WeaselPanel::OnTimer(_In_ HWND hwnd,
-                                   _In_ UINT uMsg,
-                                   _In_ UINT_PTR idEvent,
-                                   _In_ DWORD dwTime) {
-  ::KillTimer(hwnd, idEvent);
-  WeaselPanel* self = (WeaselPanel*)ptimer;
-  ptimer = 0;
-  if (self) {
-    self->bar_scale_ = 1.0;
-    self->RedrawWindow();
-  }
 }
 
 LRESULT WeaselPanel::OnRightClick(UINT, WPARAM, LPARAM data, BOOL& handled) {
@@ -836,13 +830,26 @@ void WeaselPanel::_ResetCaretMotion() {
 
 bool WeaselPanel::_StartMotionTimer() {
   if (!motion_enabled_) return false;
-  if (!motion_timer_running_)
+  if (motion_timer_running_) return true;
+  // Only the worker waits for composition. UI state stays on the window thread.
+  if (!frame_work_) {
+    frame_work_ = CreateThreadpoolWork([](PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) {
+      const auto result = DwmFlush();
+      ::PostMessageW(static_cast<HWND>(context), kFrameReady, kMotionTimer, result);
+    }, m_hWnd, nullptr);
+  }
+  if (frame_work_) {
+    if (!frame_pending_) SubmitThreadpoolWork(frame_work_);
+    frame_pending_ = true;
+    motion_timer_running_ = true;
+  } else {
     motion_timer_running_ = ::SetTimer(m_hWnd, kMotionTimer, 16, nullptr) != 0;
+  }
   return motion_timer_running_;
 }
 
 void WeaselPanel::_StopIdleMotionTimer() {
-  if (motion_timer_running_ && !caret_motion_start_ && !hover_start_tick_) {
+  if (motion_timer_running_ && !caret_motion_start_ && !hover_start_tick_ && !tip_motion_start_) {
     ::KillTimer(m_hWnd, kMotionTimer);
     motion_timer_running_ = false;
   }
@@ -970,8 +977,7 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
     BYTE b = GetBValue(shadowColor);
     BYTE alpha = (BYTE)((shadowColor >> 24) & 255);
     Gdiplus::Color shadow_color = Gdiplus::Color::MakeARGB(alpha, r, g, b);
-    static Gdiplus::Bitmap* pBitmapDropShadow;
-    pBitmapDropShadow = new Gdiplus::Bitmap((INT)rc.Width() + blurMarginX * 2,
+    auto pBitmapDropShadow = new Gdiplus::Bitmap((INT)rc.Width() + blurMarginX * 2,
                                             (INT)rc.Height() + blurMarginY * 2,
                                             PixelFormat32bppPARGB);
 
@@ -1004,7 +1010,6 @@ void WeaselPanel::_HighlightText(CDCHandle& dc,
 
     // free memory
     delete pBitmapDropShadow;
-    pBitmapDropShadow = NULL;
   }
 
   // 必须back_color非完全透明才绘制
@@ -1418,7 +1423,12 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
     ModifyStyleEx(0, WS_EX_LAYERED | WS_EX_TRANSPARENT);
   else
     ModifyStyleEx(WS_EX_TRANSPARENT, WS_EX_LAYERED);
-  GetClientRect(&rcw);
+  if (surface_sink_) {
+    const CSize size = m_layout->GetContentSize();
+    rcw.SetRect(0, 0, size.cx, size.cy);
+  } else {
+    GetClientRect(&rcw);
+  }
 
   // Per-paint field watch, noisy, so only compiled in when explicitly asked for
   // (define WEASEL_SSF_TRACE_PAINT). The always-on messages live in
@@ -1451,7 +1461,9 @@ void WeaselPanel::DoPaint(CDCHandle dc) {
   if (width <= 0 || height <= 0) return;
   // Keep a scratch surface between frames. Round the capacity up to avoid
   // reallocating every time a candidate or the preedit changes by a few pixels.
-  if (!stock_dib_.Ensure((width + 31) & ~31, (height + 15) & ~15)) return;
+  // Exported frames have no stride padding.
+  if (!stock_dib_.Ensure(surface_sink_ ? width : (width + 31) & ~31,
+                         surface_sink_ ? height : (height + 15) & ~15)) return;
   std::memset(stock_dib_.bits, 0,
               static_cast<size_t>(stock_dib_.width) * stock_dib_.height * 4);
   CDCHandle memDC = stock_dib_.dc;
@@ -1633,7 +1645,27 @@ void WeaselPanel::RedrawWindow() {
   DoPaint(nullptr);
 }
 
+void WeaselPanel::RenderPanel(RECT caret, int hover, const weasel::UI::SurfaceSink& sink) {
+  m_caret = caret;
+  m_inputPos = caret;
+  surface_hover_ = hover;
+  surface_sink_ = &sink;
+  Refresh();
+  surface_sink_ = nullptr;
+}
+
 bool WeaselPanel::_LayerUpdate(const CRect& rc, CDCHandle dc) {
+  if (surface_sink_) {
+    std::vector<RECT> cells;
+    for (int i = 0; i < m_candidateCount; ++i)
+      cells.push_back(m_layout->GetCandidateRect(i));
+    ::GdiFlush();
+    const auto& surface = SsfActive() ? ssf_dib_ : stock_dib_;
+    if (surface.width != rc.Width() || surface.height != rc.Height()) return false;
+    (*surface_sink_)(surface.bits, rc.Width(), rc.Height(), cells,
+                     m_layout->GetPrepageRect(), m_layout->GetNextpageRect());
+    return true;
+  }
   HDC ScreenDC = ::GetDC(NULL);
   if (ScreenDC == NULL)
     return false;
@@ -1674,8 +1706,15 @@ LRESULT WeaselPanel::OnDestroy(UINT uMsg,
                                WPARAM wParam,
                                LPARAM lParam,
                                BOOL& bHandled) {
+  tip_motion_start_ = 0;
   _ResetCandidateHover();
   _ResetCaretMotion();
+  if (frame_work_) {
+    WaitForThreadpoolWorkCallbacks(frame_work_, TRUE);
+    CloseThreadpoolWork(frame_work_);
+    frame_work_ = nullptr;
+    frame_pending_ = false;
+  }
   wheel_delta_ = 0;
   stock_dib_.Clear();
   RemovePropW(m_hWnd, kPanelRole);
@@ -1699,6 +1738,23 @@ void WeaselPanel::_RepositionModeTip() {
     const auto target = weasel::PlaceModeTip(
         m_caret, size, monitor.rcWork, std::move(candidates), (std::max)(2, DPI_SCALE(4)), m_center_input);
     if (target) {
+      if (tip_motion_start_ && target->left == tip_target_.x && target->top == tip_target_.y) {
+        m_modeTipPlaced = true;
+        return;
+      }
+      tip_motion_start_ = 0;
+      if (IsWindowVisible() && !m_center_input &&
+          (target->left != window.left || target->top != window.top) &&
+          MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST) ==
+              MonitorFromRect(&*target, MONITOR_DEFAULTTONEAREST) &&
+          std::abs(target->left - window.left) < DPI_SCALE(800) &&
+          std::abs(target->top - window.top) < DPI_SCALE(240) && _StartMotionTimer()) {
+        tip_from_ = {window.left, window.top};
+        tip_target_ = {target->left, target->top};
+        tip_motion_start_ = GetTickCount64();
+        m_modeTipPlaced = true;
+        return;
+      }
       m_modeTipPlaced = (target->left == window.left && target->top == window.top) ||
           SetWindowPos(HWND_TOPMOST, target->left, target->top, 0, 0,
                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW);
@@ -1711,17 +1767,49 @@ LRESULT WeaselPanel::OnTimerMessage(UINT uMsg,
                                     WPARAM wParam,
                                     LPARAM lParam,
                                     BOOL& bHandled) {
+  if (uMsg == WM_TIMER && wParam == AUTOREV_TIMER) {
+    ::KillTimer(m_hWnd, AUTOREV_TIMER);
+    if (bar_scale_ != 1.0 && IsWindowVisible()) {
+      bar_scale_ = 1.0;
+      RedrawWindow();
+    }
+    return 0;
+  }
   if (wParam != kMotionTimer) {
     bHandled = false;
     return 0;
   }
-  if (!motion_timer_running_) return 0;  // A stopped timer may have queued a message.
+  if (uMsg == kFrameReady) {
+    if (!frame_pending_ || !frame_work_) return 0;
+    frame_pending_ = false;
+  }
+  if (!motion_timer_running_) return 0;
+  if (uMsg == kFrameReady) {
+    if (FAILED(static_cast<HRESULT>(lParam))) {
+      motion_timer_running_ = ::SetTimer(m_hWnd, kMotionTimer, 16, nullptr) != 0;
+    } else {
+      frame_pending_ = true;
+      SubmitThreadpoolWork(frame_work_);
+    }
+  }
   if (!IsWindowVisible()) {
+    tip_motion_start_ = 0;
     _ResetCaretMotion();
     _ResetCandidateHover();
     return 0;
   }
   const auto now = GetTickCount64();
+  if (tip_motion_start_) {
+    const float t = motion_enabled_
+        ? (std::min)(1.0f, (now - tip_motion_start_) / kCaretDurationMs) : 1.0f;
+    const float rest = (1.0f - t) * (1.0f - t);
+    const int x = tip_target_.x + std::lround((tip_from_.x - tip_target_.x) * rest);
+    const int y = tip_target_.y + std::lround((tip_from_.y - tip_target_.y) * rest);
+    if (x == tip_target_.x && y == tip_target_.y) tip_motion_start_ = 0;
+    SetWindowPos(nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER);
+    _StopIdleMotionTimer();
+    return 0;
+  }
   if (caret_motion_start_ && (!motion_enabled_ ||
       std::abs(_CaretPosition(now) - caret_target_) <= kCaretSettlePx))
     caret_motion_start_ = 0;
@@ -1767,7 +1855,11 @@ LRESULT WeaselPanel::OnAvoidCandidate(UINT, WPARAM, LPARAM, BOOL&) {
 
 LRESULT WeaselPanel::OnPanelShow(UINT, WPARAM shown, LPARAM, BOOL& handled) {
   if (!shown) {
+    ::KillTimer(m_hWnd, AUTOREV_TIMER);
+    bar_scale_ = 1.0;
+    pressed_candidate_.reset();
     wheel_delta_ = 0;
+    tip_motion_start_ = 0;
     _ResetCaretMotion();
     _ResetCandidateHover();
     m_mouse_entry = false;
@@ -2299,6 +2391,7 @@ ComPtr<IDWriteTextLayout> WeaselPanel::_SsfTextLayout(const std::wstring& text, 
       static_cast<UINT32>(text.size()), ssf_formats_[i].Get(),
       100000.0f, 4096.0f, layout.GetAddressOf()))) return {};
   SsfSetCjkFont(layout.Get(), text, ssf_skin_storage_.font_ch);
+  DirectWriteResources::SetEmojiFace(layout.Get(), text.c_str(), static_cast<UINT32>(text.size()));
   // Bound both object count and retained user text over a long session.
   if (cache.size() >= 64) cache.clear();
   if (text.size() <= 4096) cache.emplace(text, layout);
@@ -2382,7 +2475,8 @@ void WeaselPanel::_SsfDrawText(CDCHandle memDC) {
     DWRITE_OVERHANG_METRICS om;
     if (SUCCEEDED(text_layout->GetOverhangMetrics(&om)) && om.left > 0)
       x += om.left;
-    pDWR->pRenderTarget->DrawTextLayout({x, y}, text_layout.Get(), pDWR->pBrush.Get());
+    pDWR->pRenderTarget->DrawTextLayout({x, y}, text_layout.Get(), pDWR->pBrush.Get(),
+                                     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
   };
 
   // Pinyin strip.

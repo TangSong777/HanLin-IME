@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 param(
     [string]$EngineDll = (Join-Path $PSScriptRoot 'dist\rime.dll'),
-    [string]$OutputRoot = (Join-Path $PSScriptRoot 'output'),
+    [string]$OutputRoot = (Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\IME\output'),
     [string]$SharedDataDir,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version,
     [switch]$BuildRegression,
@@ -26,6 +26,16 @@ if ($EngineIncludeDir) {
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputRoot)
 if (-not $Version) { $Version = Get-HanLinVersion (Join-Path $PSScriptRoot 'installer\HanLin.iss') }
 $sourceFingerprint = Get-HanLinSourceFingerprint $PSScriptRoot
+$manifestFile = Join-Path $output 'HanLinBuild.json'
+# Ninja can miss localized MSVC /showIncludes records. Rebuild all consumers
+# of a changed header together, including the TIP's embedded candidate menu.
+$clean = '--clean-first'
+if (Test-Path -LiteralPath $manifestFile -PathType Leaf) {
+    $previous = Get-Content -Raw -LiteralPath $manifestFile | ConvertFrom-Json
+    if ($previous.sourceFingerprint -ceq $sourceFingerprint -and $previous.version -ceq $Version) {
+        $clean = ''
+    }
+}
 $shared = $null
 if ($SharedDataDir) {
     $shared = (Get-Item -LiteralPath $SharedDataDir).FullName
@@ -43,7 +53,7 @@ try {
             ('-DHANLIN_BUILD_HOST=ON -DBOOST_ROOT="{0}"' -f $boost)
         } else { '-DHANLIN_BUILD_HOST=OFF' }
         $regression = if ($BuildRegression) { 'ON' } else { 'OFF' }
-        $command = 'call "{0}" >nul && "{1}" -S "{2}" -B "{3}" -GNinja -DCMAKE_BUILD_TYPE=Release -DHANLIN_BUILD_REGRESSION={4} -DHANLIN_VERSION={5} {6} {7} && "{1}" --build "{3}"' -f $vcvars, $cmake, $source, $build, $regression, $Version, $options, $includeOption
+        $command = 'call "{0}" >nul && "{1}" -S "{2}" -B "{3}" -GNinja -DCMAKE_BUILD_TYPE=Release -DHANLIN_BUILD_REGRESSION={4} -DHANLIN_VERSION={5} {6} {7} && "{1}" --build "{3}" {8}' -f $vcvars, $cmake, $source, $build, $regression, $Version, $options, $includeOption, $clean
         & cmd.exe /d /c $command
         if ($LASTEXITCODE -ne 0) { throw "HanLin $architecture build failed ($LASTEXITCODE)" }
     }
@@ -76,7 +86,6 @@ $manifest = [ordered]@{
     sourceFingerprint = $sourceFingerprint
     artifacts = $hashes
 }
-$manifestFile = Join-Path $output 'HanLinBuild.json'
 $pendingManifest = "$manifestFile.$([Guid]::NewGuid().ToString('N')).tmp"
 [IO.File]::WriteAllText($pendingManifest, ($manifest | ConvertTo-Json))
 [IO.File]::Move($pendingManifest, $manifestFile, $true)

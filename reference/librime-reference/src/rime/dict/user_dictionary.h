@@ -71,7 +71,11 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
                    int commits,
                    const string& new_entry_prefix);
   // Insert an inferred entry once, preserving existing weights and deletions.
-  bool AddEntry(const DictEntry& entry);
+  bool AddEntry(const DictEntry& entry, bool provisional = false);
+  // Remove only this spelling's learned count and recency. A normal Rime
+  // deletion stores a negative count, which would block future AddEntry.
+  bool ResetEntry(const DictEntry& entry);
+  bool RelearnEntry(const DictEntry& entry, bool provisional);
   bool UpdateTickCount(TickCount increment);
 
   bool NewTransaction();
@@ -100,10 +104,11 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
                  DfsState* state);
 
  private:
+  enum class WriteMode { Update, AddIfAbsent, Relearn };
   bool UpdateEntry(const DictEntry& entry,
                    int commits,
                    const string& new_entry_prefix,
-                   bool only_if_absent);
+                   WriteMode mode);
 
   string name_;
   an<Db> db_;

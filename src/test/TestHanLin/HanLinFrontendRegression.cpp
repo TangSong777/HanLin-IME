@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 #include <initializer_list>
 #include <string_view>
 
@@ -46,6 +47,11 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
       sink_->OnLockGranted(lock_);
     }
     lock_ = 0;
+    if (!deferred_text.empty()) {
+      text.insert(deferred_start, deferred_text);
+      selected_.acpStart = selected_.acpEnd = deferred_start + static_cast<LONG>(deferred_text.size());
+      deferred_text.clear();
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetStatus(TS_STATUS* status) override {
@@ -56,6 +62,15 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   void SetReadOnly(bool read_only) {
     read_only_ = read_only;
     if (sink_) sink_->OnStatusChange(TS_SD_READONLY);
+  }
+  void RefreshLastCharacter(wchar_t value) {
+    text.back() = value;
+    TS_TEXTCHANGE change{Count() - 1, Count(), Count()};
+    sink_->OnTextChange(0, &change);
+  }
+  void SelectRange(LONG start, LONG end) {
+    selected_ = {start, end, {TS_AE_END, FALSE}};
+    sink_->OnSelectionChange();
   }
   HRESULT STDMETHODCALLTYPE QueryInsert(LONG start, LONG end, ULONG, LONG* at, LONG* until) override {
     if (start < 0 || end < start || end > Count()) return TS_E_INVALIDPOS;
@@ -84,13 +99,25 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   }
   HRESULT STDMETHODCALLTYPE SetText(DWORD, LONG start, LONG end, const wchar_t* input, ULONG length, TS_TEXTCHANGE* change) override {
     if (start < 0 || end < start || end > Count()) return TS_E_INVALIDPOS;
-    if (input && reject_next_commit && std::wstring_view(input, length) == L"你好") {
-      reject_next_commit = false;
+    ++writes;
+    // A bridged editor accepted the insertion but its view is stale until unlock.
+    if (defer_insert && start == end && length) {
+      defer_insert = false;
+      deferred_start = start;
+      deferred_text.assign(input, length);
+      return E_FAIL;
+    }
+    if (input && rejects_remaining && std::wstring_view(input, length) == L"你好") {
+      --rejects_remaining;
       return E_FAIL;
     }
     text.replace(start, end - start, input ? input : L"", length);
     if (change) *change = {start, end, start + static_cast<LONG>(length)};
     selected_.acpStart = selected_.acpEnd = start + static_cast<LONG>(length);
+    if (fail_after_write && length) {
+      fail_after_write = false;
+      return E_FAIL;
+    }
     return S_OK;
   }
   HRESULT STDMETHODCALLTYPE GetFormattedText(LONG,LONG,IDataObject**) override { return E_NOTIMPL; }
@@ -117,7 +144,7 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   HRESULT STDMETHODCALLTYPE GetEndACP(LONG* end) override { *end = Count(); return S_OK; }
   HRESULT STDMETHODCALLTYPE GetActiveView(TsViewCookie* cookie) override { *cookie = 1; return S_OK; }
   HRESULT STDMETHODCALLTYPE GetACPFromPoint(TsViewCookie,const POINT*,DWORD,LONG* pos) override { *pos = selected_.acpEnd; return S_OK; }
-  HRESULT STDMETHODCALLTYPE GetTextExt(TsViewCookie,LONG,LONG,RECT* rect,BOOL* clipped) override { *rect = {220,140,222,158}; *clipped = FALSE; return S_OK; }
+  HRESULT STDMETHODCALLTYPE GetTextExt(TsViewCookie,LONG,LONG,RECT* rect,BOOL* clipped) override { *rect = test_caret; *clipped = FALSE; return S_OK; }
   HRESULT STDMETHODCALLTYPE GetScreenExt(TsViewCookie,RECT* rect) override { *rect = {0,0,1920,1080}; return S_OK; }
   HRESULT STDMETHODCALLTYPE GetWnd(TsViewCookie,HWND* window) override { *window = view_window; return S_OK; }
   HRESULT STDMETHODCALLTYPE OnStartComposition(ITfCompositionView*, BOOL* allow) override { *allow = TRUE; ++starts; return S_OK; }
@@ -125,13 +152,19 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   HRESULT STDMETHODCALLTYPE OnEndComposition(ITfCompositionView*) override { ++ends; return S_OK; }
 
   std::wstring text;
+  RECT test_caret{220,140,222,158};
   HWND view_window = nullptr;
   int starts = 0;
   int ends = 0;
   bool reject_write_lock = false;
-  bool reject_next_commit = false;
+  int rejects_remaining = 0;
+  bool fail_after_write = false;
+  bool defer_insert = false;
+  int writes = 0;
 
  private:
+  LONG deferred_start = 0;
+  std::wstring deferred_text;
   LONG Count() const { return static_cast<LONG>(text.size()); }
   ULONG refs_ = 1;
   DWORD lock_ = 0;
@@ -207,6 +240,136 @@ bool CheckResult(HRESULT result, const char* operation) {
   return false;
 }
 
+// Use an isolated profile. Keep exact, transposed and inserted letters on
+// the normal host/transport path, including the original input on Backspace.
+bool TestPinyin() {
+  using namespace hanlin;
+  struct Example { const char* code; const wchar_t* text; bool corrected; };
+  static constexpr Example cases[] = {
+      {"qingbangwodakaizhegewenjian", L"请帮我打开这个文件", false},
+      {"qingbangwodakkaizhegewenjian", L"请帮我打开这个文件", true},
+      {"qignbnagmnagkiadegn", L"请帮忙开灯", true},
+      {"wojintianxiangquchaoshimaidongxi", L"我今天想去超市买东西", false},
+      {"wojintianxiangquchaoshimaidonggxi", L"我今天想去超市买东西", true},
+      {"womenmigntianyiqiquchifan", L"我们明天一起去吃饭", true},
+      {"jitnianwanshang", L"今天晚上", true},
+      {"qingbangwodakaizhegewehjian", L"请帮我打开这个文件", true},
+      {"qingbangwodakaizhegewxenjian", L"请帮我打开这个文件", true},
+      {"mingtianxiawuqushngban", L"明天下午去上班", true},
+      {"qingbangwodakaizhegewnjian", L"请帮我打开这个文件", true}
+  };
+  Client client;
+  State state;
+  if (!client.Call({}, state) || !state.session) return false;
+  const auto session = state.session;
+  auto key = [&](int symbol, int modifiers = 0) {
+    return client.Call({kProtocolVersion, Command::Key, session, {symbol, modifiers}}, state) &&
+        state.session == session && state.handled && state.commit.empty();
+  };
+  bool partial = true;
+  for (std::string_view code : {"fangzh", "womenzh", "jintiansh", "nihaoch", "fangzhon", "wozaishangh"}) {
+    bool ok = client.Call({kProtocolVersion, Command::Clear, session}, state);
+    for (char ch : code) ok = ok && key(ch);
+    ok = ok && !state.candidates.empty() && !state.correction_mask &&
+         key(0xff08) && key(code.back()) && !state.correction_mask;
+    if (!ok) std::printf("failed partial syllable: %.*s\n", static_cast<int>(code.size()), code.data());
+    partial &= ok;
+  }
+  bool passed = true;
+  for (auto& sample : cases) {
+    std::wstring raw;
+    bool ok = client.Call({kProtocolVersion, Command::Clear, session}, state);
+    for (char ch : std::string_view(sample.code)) {
+      raw += ch;
+      ok = ok && key(ch) && state.snapshot == raw + L" " + std::to_wstring(raw.size());
+    }
+    auto expected = [&] {
+      return !state.candidates.empty() && state.candidates.front().text == sample.text &&
+             bool(state.correction_mask & 1) == sample.corrected;
+    };
+    ok = ok && expected() && key(0xff08, 2) &&
+         state.snapshot == raw.substr(0, raw.size() - 1) + L" " + std::to_wstring(raw.size() - 1) &&
+         key(raw.back()) && expected();
+    if (!ok) std::printf("failed input: %s\n", sample.code);
+    passed &= ok;
+  }
+  // Exercise both SSF menu actions through the same revision-checked
+  // commands that the popup and the inline panel send.
+  const auto raw = state.snapshot;
+  const auto revision = state.menu_revision;
+  auto preference = [&](int action, uint32_t menu) {
+    return client.Call({kProtocolVersion, Command::CandidatePreference, session,
+                        {action << 8, static_cast<int32_t>(menu)}}, state) &&
+           state.session == session && state.commit.empty();
+  };
+  const bool remembered = passed && preference(7, revision) && state.handled &&
+      state.snapshot == raw && (state.correction_mask & 1) && state.menu_revision != revision;
+  const auto updated = state.menu_revision;
+  const bool ignored = remembered && preference(6, revision) && !state.handled &&
+      preference(6, updated) && state.handled && state.snapshot == raw && !state.correction_mask;
+  client.Call({kProtocolVersion, Command::Close, session}, state);
+  return Check(partial, "unfinished syllables do not trigger spelling corrections") &
+      Check(passed, "sentence corrections preserve raw input, Caps Lock deletion and retyping") &
+      Check(ignored, "remember and ignore corrections reject stale menus and preserve raw input");
+}
+
+// Opt-in because these commands change the isolated profile's preferences.
+bool TestRelearning() {
+  using namespace hanlin;
+  Client client;
+  State state;
+  if (!client.Call({}, state) || !state.session) return false;
+  const auto session = state.session;
+  auto send = [&](Command command, int value = 0, uint32_t revision = 0) {
+    return client.Call({kProtocolVersion, command, session,
+                        {value, static_cast<int32_t>(revision)}}, state) &&
+           state.session == session && state.handled;
+  };
+  auto type = [&](std::string_view code) {
+    for (char symbol : code)
+      if (!send(Command::Key, symbol) || !state.commit.empty()) return false;
+    return !state.candidates.empty();
+  };
+  auto index = [&](std::wstring_view text) {
+    for (size_t i = 0; i < state.candidates.size(); ++i)
+      if (state.candidates[i].text == text) return static_cast<int>(i);
+    return -1;
+  };
+  auto choose = [&](std::string_view code, std::wstring_view text) {
+    if (!type(code)) return false;
+    for (int page = 0; page < 5; ++page) {
+      const int row = index(text);
+      if (row >= 0)
+        return send(Command::Select, row, state.menu_revision) && state.commit == text;
+      if (state.last_page || !send(Command::Page, 0, state.menu_revision)) break;
+    }
+    return false;
+  };
+  auto preference = [&](int action) {
+    const int row = index(L"你好");
+    return row >= 0 && send(Command::CandidatePreference, (action << 8) | row,
+                            state.menu_revision) && state.commit.empty();
+  };
+  auto check_word = [&](bool visible) {
+    return type("nihao") && (index(L"你好") >= 0) == visible && send(Command::Clear);
+  };
+  auto assemble = [&] { return choose("ni", L"你") && choose("hao", L"好"); };
+  const bool ok =
+      Check(choose("nihao", L"你好") && type("nihao") && preference(1) &&
+            preference(12) && index(L"你好") == 1, "weight and pin the target") &&
+      Check(preference(3) && index(L"你好") < 0 && send(Command::Clear) &&
+            check_word(false), "remove a non-first candidate and cancel spelling") &&
+      Check(choose("ni", L"你") && send(Command::Blur) && send(Command::Focus) &&
+            choose("hao", L"好") && check_word(false), "focus boundary breaks inferred words") &&
+      Check(assemble() && check_word(false), "one observation keeps the candidate removed") &&
+      Check(assemble() && check_word(true), "second observation restores the candidate") &&
+      Check(type("nihao") && preference(3) && send(Command::Clear) &&
+            assemble() && check_word(false), "remove again resets previous observations") &&
+      Check(choose("ni'hao", L"你好") && check_word(true), "explicit selection restores immediately");
+  client.Call({kProtocolVersion, Command::Close, session}, state);
+  return ok;
+}
+
 bool TestTransport() {
   using namespace hanlin;
   const auto module = GetModuleHandleW(nullptr);
@@ -266,10 +429,34 @@ bool TestTransport() {
       client.Call({kProtocolVersion, Command::Key, current, {'!'}}, state) &&
       state.ascii && !state.handled && !state.composing && state.commit.empty() &&
       client.Call({kProtocolVersion, Command::SetAscii, current, {0}}, state) && !state.ascii;
+  const Request letter{kProtocolVersion, Command::Key, current, {'n'}, 1000};
+  const Request select{kProtocolVersion, Command::Key, current, {'1'}, 1002};
+  const bool replay = ascii && client.Call(letter, state) && state.preedit == L"n" &&
+      client.Call({kProtocolVersion, Command::Health}, state) &&
+      client.Call(letter, state) && state.preedit == L"n" &&
+      client.Call({kProtocolVersion, Command::Key, current, {'i'}, 1001}, state) &&
+      client.Call(select, state) && state.commit == L"你" &&
+      client.Call({kProtocolVersion, Command::Place, current}, state) &&
+      client.Call(select, state) && state.commit == L"你" &&
+      client.Call(letter, state) && !state.handled && state.commit.empty();
+  const Request next{kProtocolVersion, Command::Key, current, {'n'}, 1003};
+  const bool reset = replay &&
+      client.Call({kProtocolVersion, Command::Clear, current, {0, -1}}, state) && !state.handled &&
+      client.Call(select, state) && state.commit == L"你" &&
+      client.Call({kProtocolVersion, Command::Clear, current}, state) && state.handled &&
+      client.Call(select, state) && !state.handled && state.commit.empty() &&
+      client.Call(next, state) && state.preedit == L"n" &&
+      client.Call({kProtocolVersion, Command::Blur, current}, state) && state.handled &&
+      !state.composing && state.preedit.empty() &&
+      client.Call({kProtocolVersion, Command::Focus, current}, state) && !state.composing &&
+      client.Call(next, state) && !state.handled && state.preedit.empty() &&
+      client.Call(select, state) && !state.handled && state.commit.empty();
   if (replaced) client.Call({kProtocolVersion, Command::Close, current}, state);
   DestroyWindow(window);
   UnregisterClassW(kClientWindowClass, module);
   return Check(recovered, "same-window reconnect invalidates abandoned session") &
+      Check(reset, "clear and blur retire prior input without permitting replay") &
+      Check(replay, "input retry survives interleaved traffic and ignores stale requests") &
       Check(separated, "preedit shows an apostrophe between syllables and keeps the caret at the end") &
       Check(stale && selected, "stale selection is ignored and current selection still works") &
       Check(ascii, "backend leaves ASCII keys from older clients to Windows") &
@@ -277,7 +464,7 @@ bool TestTransport() {
 }
 
 bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placement_probe, bool activate_window,
-                     HANDLE cold_start, bool focus_warmup) {
+                     HANDLE cold_start, bool focus_warmup, HANDLE resume, int burst_count, std::wstring_view startup_mode) {
   using namespace hanlin;
   using GetFactory = HRESULT(WINAPI*)(REFCLSID, REFIID, void**);
   const auto factory_entry = reinterpret_cast<GetFactory>(GetProcAddress(library, "DllGetClassObject"));
@@ -378,8 +565,51 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
       if (!key(vk)) return false;
     return true;
   };
+  if (burst_count) {
+    using Clock = std::chrono::steady_clock;
+    std::vector<double> times;
+    std::wstring expected;
+    bool complete = true;
+    for (int i = 0; i < burst_count && complete; ++i) {
+      for (const auto vk : std::string_view("NIHAO1")) {
+        const auto start = Clock::now();
+        complete = key(vk);
+        const auto up = send_key(vk, {}, true);
+        complete = complete && up.succeeded;
+        times.push_back(std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+        if (!complete) break;
+      }
+      expected += L"你好";
+      complete = complete && store->text == expected;
+    }
+    std::printf("slowest key index=%zu first=%.2f ms\n",
+        static_cast<size_t>(std::max_element(times.begin(), times.end()) - times.begin()), times.front());
+    std::sort(times.begin(), times.end());
+    std::printf("TSF keys=%zu p50=%.2f p95=%.2f p99=%.2f max=%.2f ms\n", times.size(),
+        times[times.size()/2], times[times.size()*95/100], times[times.size()*99/100], times.back());
+    service->Deactivate();
+    document->Pop(TF_POPF_ALL);
+    manager->Deactivate();
+    return Check(complete, "consecutive identical phrases committed exactly once each");
+  }
   if (cold_start) {
-    bool complete = SetEvent(cold_start) != FALSE;
+    const bool mid = startup_mode == L"--mid-spelling";
+    bool complete = !resume || (keys_for("NIHAO1") && store->text == L"你好");
+    if (mid) {
+      for (const auto vk : std::string_view("QINGBANGWODAKKAIZHEGEWENJIA")) {
+        complete = complete && key(vk);
+        const auto up = send_key(vk, {}, true);
+        complete = complete && up.succeeded && !up.tested && !up.eaten;
+      }
+    }
+    ComPtr<ITfActiveLanguageProfileNotifySink> profile;
+    if (startup_mode == L"--reconnect")
+      complete = complete && SUCCEEDED(service.As(&profile)) &&
+          SUCCEEDED(profile->OnActivated(kTip, kProfile, FALSE));
+    complete = SetEvent(cold_start) && complete;
+    if (resume) complete = complete && WaitForSingleObject(resume, 8000) == WAIT_OBJECT_0;
+    if (complete && profile)
+      complete = SUCCEEDED(profile->OnActivated(kTip, kProfile, TRUE));
     if (complete && focus_warmup) {
       const auto native_mode = [&] {
         VARIANT mode{};
@@ -400,11 +630,13 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
       }
       complete = Check(warmed, "focus opens a session after the host starts, before any keyboard event");
     }
-    complete = complete && keys_for("NIHAO1") && store->text == L"你好";
+    const auto expected = mid ? L"你好请帮我打开这个文件" : resume ? L"你好你好" : L"你好";
+    complete = complete && keys_for(mid ? "N1" : "NIHAO1") && store->text == expected;
     service->Deactivate();
     document->Pop(TF_POPF_ALL);
     manager->Deactivate();
-    return Check(complete, "first spelling survives delayed host startup and commits once");
+    return Check(complete, mid ? "in-flight spelling survives restart without repeating the previous commit" :
+                                 "first spelling survives delayed host startup and commits once");
   }
   auto host_key = [&](UINT vk, std::initializer_list<UINT> held = {}, bool release = false,
                       LPARAM flags = 0) {
@@ -578,13 +810,37 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
     store->reject_write_lock = true;
     const bool changed_under_lock = shift_press() && send_key(VK_LSHIFT, {}, true).tested && host_key('N');
     const auto editor_tip = popup(2);
+    const auto shown_at = GetTickCount64();
     store->reject_write_lock = false;
     passed &= Check(changed_under_lock && editor_tip.window &&
         editor_tip.rect.right <= 220 && 220 - editor_tip.rect.right < 18 &&
         editor_tip.rect.top >= 158 && editor_tip.rect.top - 158 < 18,
         "idle Shift switches under a denied write lock and shows its icon below the caret on the left");
+    ComPtr<ITfTextLayoutSink> layout;
+    service.As(&layout);
+    bool intermediate = false;
+    RECT moved{};
+    auto follow = [&](LONG x, LONG y) {
+      store->test_caret = {x, y - 18, x + 2, y};
+      if (layout) layout->OnLayoutChange(context.Get(), TF_LC_CHANGE, nullptr);
+      for (int step = 0; step < 32; ++step) {
+        MSG msg{};
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+        GetWindowRect(editor_tip.window, &moved);
+        if (moved.left > editor_tip.rect.left && moved.right < x - 20) intermediate = true;
+        Sleep(10);
+      }
+      return IsWindowVisible(editor_tip.window) && moved.right <= x && x - moved.right < 18 &&
+             moved.top >= y && moved.top - y < 18;
+    };
+    passed &= Check(follow(420, 158), "mode tip follows horizontal caret movement");
+    passed &= Check(follow(265, 205), "mode tip follows the caret on the next line");
+    std::printf("mode tip intermediate frames=%d\n", intermediate);
+    while (GetTickCount64() - shown_at < 3250 && IsWindowVisible(editor_tip.window)) Sleep(20);
+    passed &= Check(!IsWindowVisible(editor_tip.window), "caret movement does not restart mode tip lifetime");
     shift_press();
     send_key(VK_LSHIFT, {}, true);
+    passed &= Check(popup(2).window && follow(365, 180), "Chinese mode tip also follows the caret");
     service->Deactivate();
     DestroyWindow(window);
     if (activate_window && previous_foreground) SetForegroundWindow(previous_foreground);
@@ -626,6 +882,37 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
   passed &= Check(ascii_passthrough && shift_to_chinese && key('N') && function_keys() && key(VK_ESCAPE),
                   "standalone Shift taps still toggle both input modes");
 
+  // Re-enter the TIP with the previous Rime session left in English.
+  const bool english = shift_press() && send_key(VK_LSHIFT, {}, true).tested && host_key('N');
+  const bool refocus = SUCCEEDED(keys->OnSetFocus(FALSE)) && SUCCEEDED(keys->OnSetFocus(TRUE)) &&
+      host_key('N');
+  passed &= Check(english && refocus, "ordinary refocus keeps a deliberate Shift toggle");
+  const bool reactivated = SUCCEEDED(service->Deactivate()) &&
+      SUCCEEDED(service->ActivateEx(test_manager.Get(), client, TF_TMF_UIELEMENTENABLEDONLY));
+  const auto chinese_first_key = [&] {
+    ComPtr<ITfCompartmentMgr> compartments;
+    ComPtr<ITfCompartment> mode;
+    VARIANT value{};
+    if (FAILED(manager.As(&compartments)) || FAILED(compartments->GetCompartment(
+            GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION, &mode))) return false;
+    const bool native = SUCCEEDED(mode->GetValue(&value)) && value.vt == VT_I4 &&
+        (value.lVal & TF_CONVERSIONMODE_NATIVE);
+    VariantClear(&value);
+    const bool composing = key('N') && store->text == L"n";
+    return composing && key(VK_ESCAPE) && store->text.empty() && native;
+  };
+  passed &= Check(reactivated && chinese_first_key(),
+                  "TIP reactivation restores native mode and composes the very first key");
+
+  ComPtr<ITfActiveLanguageProfileNotifySink> profile;
+  const bool switched = SUCCEEDED(service.As(&profile)) && shift_press() &&
+      send_key(VK_LSHIFT, {}, true).tested && host_key('N') &&
+      SUCCEEDED(profile->OnActivated(kTip, GUID_NULL, TRUE)) && host_key('N') &&
+      SUCCEEDED(profile->OnActivated(kTip, kProfile, FALSE)) && host_key('N') &&
+      SUCCEEDED(profile->OnActivated(kTip, kProfile, TRUE));
+  passed &= Check(switched && chinese_first_key(),
+                  "returning to the HanLin profile resets an existing English session");
+
   const bool composed = keys_for("NIHAO");
   const auto preedit = store->text;
   const bool composed_clipboard = host_key('C', {VK_CONTROL}) && host_key('C', {}, true) &&
@@ -638,11 +925,12 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
   store->reject_write_lock = false;
   passed &= Check(passed_through && key('1') && store->text == L"你好", "denied edit lock leaves candidate available");
 
-  const bool pending = keys_for("NIHAO");
   const auto before_rejected_commit = store->text;
-  store->reject_next_commit = true;
-  const bool rejected = pending && key('1') && !store->reject_next_commit && store->text == before_rejected_commit;
-  passed &= Check(rejected && key('N') && key(VK_ESCAPE) && store->text == L"你好你好",
+  const bool pending = keys_for("NIHAO");
+  store->rejects_remaining = 1;
+  passed &= Check(pending && key('1') && !store->rejects_remaining, "transient rejection triggered");
+  passed &= Check(store->text == before_rejected_commit + L"你好", "commit completed during selection");
+  passed &= Check(key('N') && key(VK_ESCAPE) && store->text == L"你好你好",
                   "transient write failure retries the text once");
 
   const bool composing_back = keys_for("NIHAO");
@@ -653,11 +941,10 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
                   "Ctrl+Backspace clears the entire composition without editing committed text");
 
   const bool unfinished = keys_for("NIHAO");
-  store->reject_next_commit = true;
-  const bool focus_changed = unfinished && key('1') && !store->reject_next_commit &&
+  const bool focus_changed = unfinished &&
       SUCCEEDED(keys->OnSetFocus(FALSE)) && SUCCEEDED(keys->OnSetFocus(TRUE));
   passed &= Check(focus_changed && key('N') && key(VK_ESCAPE) && store->text == L"你好你好",
-                  "focus change invalidates an unsubmitted commit");
+                  "focus change invalidates an unfinished composition");
 
   store->SetReadOnly(true);
   passed &= Check(key('N', false, false) && store->text == L"你好你好", "readonly input passes its key to the host");
@@ -669,7 +956,67 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
   passed &= Check(key('V', true) && key(VK_NUMPAD2) && key(VK_ADD) &&
                       key(VK_NUMPAD3) && key(VK_SPACE) && store->text == L"你好你好可爱，孙笑川258。你好5",
                   "V calculator submitted in TSF with numeric keypad operators");
+  const auto before_late_failure = store->text;
+  const bool ready = keys_for("NIHAO");
+  store->fail_after_write = true;
+  passed &= Check(ready && key('1') && !store->fail_after_write && key('N') && key(VK_ESCAPE) &&
+                  store->text == before_late_failure + L"你好",
+                  "a write reported as failed after insertion is not replayed on the next key");
+  const bool retry_ready = keys_for("NIHAO");
+  store->rejects_remaining = 2;
+  passed &= Check(retry_ready && key('1') && !store->rejects_remaining, "retry stops after a second rejection");
+  const auto after_rejection = store->text;
+  passed &= Check(SUCCEEDED(keys->OnSetFocus(FALSE)) && SUCCEEDED(keys->OnSetFocus(TRUE)) &&
+                  key('N') && key(VK_ESCAPE) && store->text == after_rejection,
+                  "focus change never replays a rejected commit");
   passed &= Check(store->starts == store->ends, "composition balanced after commit and cancel");
+  const auto before_refresh = store->text;
+  const bool editing = key('N') && store->text == before_refresh + L"n";
+  if (editing) store->RefreshLastCharacter(L'你');
+  passed &= Check(editing && SUCCEEDED(keys->OnSetFocus(FALSE)) && SUCCEEDED(keys->OnSetFocus(TRUE)) &&
+                  store->text == before_refresh + L"你",
+                  "focus loss preserves text already replaced by the editor");
+  service->Deactivate();
+  test_manager.Attach(new ThreadManager(manager.Get(), true));
+  if (!CheckResult(service->ActivateEx(test_manager.Get(), client, 0), "activate popup TIP")) return false;
+  const auto prior = store->text;
+  const auto writes = store->writes;
+  const auto starts = store->starts;
+  const bool popup = keys_for("NIHAO");
+  passed &= Check(popup && store->text == prior && writes == store->writes && store->starts == starts,
+                  "popup spelling starts no document composition over committed text");
+  ComPtr<ITfTextLayoutSink> layout;
+  passed &= Check(SUCCEEDED(service.As(&layout)) &&
+                  SUCCEEDED(layout->OnLayoutChange(context.Get(), TF_LC_CHANGE, nullptr)) &&
+                  SUCCEEDED(layout->OnLayoutChange(context.Get(), TF_LC_CREATE, nullptr)) &&
+                  store->text == prior && store->writes == writes,
+                  "layout refresh while composing does not submit text");
+  store->defer_insert = true;
+  const bool confirmed = popup && key('1');
+  std::printf("popup confirmation writes=%d added=%zu\n", store->writes - writes,
+              store->text.size() - prior.size());
+  passed &= Check(confirmed && !store->defer_insert && store->writes == writes + 1 && store->text == prior + L"你好",
+                  "delayed popup insertion is submitted only once even on failure");
+  const auto after_delayed = store->text;
+  passed &= Check(keys_for("NIHAO1") && keys_for("NIHAO") &&
+                  SUCCEEDED(keys->OnSetFocus(FALSE)) && SUCCEEDED(keys->OnSetFocus(TRUE)) &&
+                  keys_for("NIHAO1") && store->text == after_delayed + L"你好你好" && store->starts == store->ends,
+                  "popup refocus cancels pending spelling and preserves intentional repeats");
+  const auto saved = store->text;
+  const auto end = static_cast<LONG>(saved.size());
+  const auto prior_starts = store->starts;
+  store->SelectRange(end - 4, end);
+  passed &= Check(keys_for("NIHAO") && store->text == saved && key(VK_ESCAPE) &&
+                  store->text == saved && store->starts == prior_starts,
+                  "popup cancellation preserves the original selection and its text");
+  store->SelectRange(end - 4, end);
+  passed &= Check(keys_for("NIHAO1") && store->text == saved.substr(0, end - 4) + L"你好",
+                  "popup confirmation replaces a selection exactly once");
+  const auto replaced = store->text;
+  const bool spelling = keys_for("NIHAO");
+  store->SelectRange(0, 0);
+  passed &= Check(spelling && host_key(VK_SPACE) && store->text == replaced,
+                  "moving the caret cancels the popup without committing into the new location");
   service->Deactivate();
   document->Pop(TF_POPF_ALL);
   manager->Deactivate();
@@ -681,23 +1028,29 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
 int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::wstring_view option = argc >= 3 ? argv[2] : L"";
+  if (argc == 3 && option == L"--relearn") return TestRelearning() ? 0 : 1;
+  const int burst = option == L"--stress" ? 1667 : option == L"--burst" ? 100 : 0;
   const bool warmup = option == L"--focus-warmup";
-  const bool cold = argc == 4 && (option == L"--cold-start" || warmup);
+  const bool reconnect = argc == 5 && (option == L"--mid-spelling" ||
+      option == L"--idle-restart" || option == L"--reconnect");
+  const bool cold = reconnect || (argc == 4 && (option == L"--cold-start" || warmup));
   const bool menu_request = option == L"--tray-init";
   const bool placement = option == L"--placement" || option == L"--overlay";
   const bool tray = option == L"--tray" || menu_request;
-  if (argc != 2 && !(argc == 3 && (tray || placement)) && !cold) {
+  if (argc != 2 && !(argc == 3 && (burst || tray || placement)) && !cold) {
     std::fputs("Usage: HanLinFrontendRegression.exe <HanLinTip.dll> "
-               "[--tray | --tray-init | --placement | --overlay | --cold-start <event> | --focus-warmup <event>]\n"
+               "[--relearn | --burst | --stress | --tray | --tray-init | --placement | --overlay | --cold-start <event> | --focus-warmup <event> | --reconnect <pause> <resume> | --idle-restart <pause> <resume> | --mid-spelling <pause> <resume>]\n"
                "Start HanLinHost with an isolated --user-data before running this probe.\n", stderr);
     return 2;
   }
   if (!CheckResult(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "COM apartment")) return 2;
   const auto library = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
   const auto start = cold ? OpenEventW(EVENT_MODIFY_STATE, FALSE, argv[3]) : nullptr;
-  const bool transport = tray || placement || cold || TestTransport();
-  const bool text = library && (!cold || start) &&
-      TestTextService(library, tray, menu_request, placement, option == L"--placement", start, warmup);
+  const bool transport = burst || tray || placement || cold || (TestTransport() && TestPinyin());
+  const auto resume = reconnect ? OpenEventW(SYNCHRONIZE, FALSE, argv[4]) : nullptr;
+  const bool text = library && (!reconnect || resume) && (!cold || start) &&
+      TestTextService(library, tray, menu_request, placement, option == L"--placement", start, warmup, resume, burst, option);
+  if (resume) CloseHandle(resume);
   if (start) CloseHandle(start);
   if (library) FreeLibrary(library);
   CoUninitialize();

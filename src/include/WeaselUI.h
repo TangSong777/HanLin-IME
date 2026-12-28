@@ -74,6 +74,9 @@ class UI {
   // display the surface again can distinguish "window still there" from
   // "window was disposed, resources retained" and re-create only the window.
   HWND panel_hwnd() const;
+  using SurfaceSink = std::function<void(const void*, int, int,
+      const std::vector<RECT>&, RECT, RECT)>;
+  void RenderPanel(const Context& context, RECT caret, int hover, SurfaceSink sink);
 
   std::function<void(size_t, POINT)> candidate_menu;
 
@@ -116,15 +119,18 @@ class DirectWriteResources {
                         const bool& vertical_text = false);
   HRESULT InitResources(const UIStyle& style, const UINT& dpi);
 
+  static void SetEmojiFace(IDWriteTextLayout* layout, const wchar_t* text, UINT32 length);
   HRESULT CreateTextLayout(const std::wstring& text,
                            const int& nCount,
                            IDWriteTextFormat1* const txtFormat,
                            const float& width,
                            const float& height) {
-    return pDWFactory->CreateTextLayout(
+    const auto result = pDWFactory->CreateTextLayout(
         text.c_str(), nCount, txtFormat, width, height,
         reinterpret_cast<IDWriteTextLayout**>(
             pTextLayout.ReleaseAndGetAddressOf()));
+    if (SUCCEEDED(result)) SetEmojiFace(pTextLayout.Get(), text.c_str(), nCount);
+    return result;
   }
   void DrawRect(D2D1_RECT_F* const rect,
                 const float& strokeWidth = 1.0f,

@@ -1,4 +1,4 @@
-﻿# 生成「自定义字词总表」(docs/CUSTOM-WORDS.md)。
+# 生成「自定义字词总表」(docs/CUSTOM-WORDS.md)。
 #
 # 数据来源（唯一事实来源，不手工抄写）：
 #   custom_phrase.txt        —— 英文白名单 + 中文短码
@@ -158,12 +158,14 @@ Add-Line ''
 # ---- 使用规则 ----
 Add-Line '## 使用规则'
 Add-Line ''
+Add-Line '以下示例说明自定义词条的写法，不代表安装包已收录这些个人词条。'
+Add-Line ''
 Add-Line '| 规则 | 说明 |'
 Add-Line '|---|---|'
 Add-Line '| 英文编码不区分大小写 | `CHAtgpt` 与 `ChAtg` 都可得到 `ChatGPT`、`chatgpt`、`CHATGPT` |'
 Add-Line '| 编码与词条都不含空格 | `visualstudio`、`platformio` |'
 Add-Line '| 型号支持数字与部分短码 | `STM32CubeMX` 可用 `stm32cubemx` 或 `stmcubemx` |'
-Add-Line '| 主键盘数字只选词 | 1–9（0 = 第 10 个）永远是选词，不会进入编码 |'
+Add-Line '| 主键盘数字 | 组合时 1–5 选词，7/8/9/0 对应一至四声 |'
 Add-Line '| 小键盘数字才输入数字 | `KP_0`–`KP_9` 参与拼写与造句 |'
 Add-Line '| 英文白名单可参与造句 | 如 `wozhendehenxihuanshiyongcodexzhezhonggongju` → 「我真的很喜欢使用Codex这种工具」 |'
 Add-Line ''

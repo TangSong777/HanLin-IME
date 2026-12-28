@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 [CmdletBinding()]
 param(
-    [string]$BuildRoot = (Join-Path $PSScriptRoot 'output'),
+    [string]$BuildRoot = (Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\IME\output'),
     [string]$RimeSourceDir,
     [string]$UserDataDir,
     [string]$LegacyServerPath,

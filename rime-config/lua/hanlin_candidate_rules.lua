@@ -6,13 +6,24 @@ local function filter(input, env)
         return
     end
     local file = io.open(env.path, "r")
-    local rules = {}
+    local rules, waiting = {}, {}
     if file then
         for line in file:lines() do
-            local key, text, weight, pin = line:match("^([^\t]+)\t([^\t]+)\t([%-0-9]+)\t([0-9]+)")
-            if key == code then rules[text] = {weight = tonumber(weight), pin = tonumber(pin)} end
+            local key, text, weight, pin, mode = line:match("^([^\t]+)\t([^\t]+)\t(%-?%d+)\t(%d+)\t?([^\r\n]*)$")
+            -- Older menus used -1000 as a permanent exclusion. Treat those
+            -- rows as eligible for learning too, including through other codes.
+            local reset = weight == "-1000" or mode == "relearn"
+            if reset then waiting[#waiting + 1] = text end
+            if key == code then
+                rules[text] = {weight = tonumber(weight), pin = tonumber(pin), reset = reset}
+            end
         end
         file:close()
+    end
+    local words = #waiting > 0 and ("\t" .. table.concat(waiting, "\t") .. "\t") or ""
+    if words ~= env.waiting then
+        env.engine.context:set_property("hanlin_waiting", words)
+        env.waiting = words
     end
     if next(rules) == nil then
         for candidate in input:iter() do yield(candidate) end
@@ -41,7 +52,7 @@ local function filter(input, env)
         order = order + 1
         if order == 257 then flush() end
         local rule = rules[candidate.text]
-        if not rule or rule.weight > -1000 then
+        if not rule or not rule.reset then
             if order > 256 then
                 yield(candidate)
             elseif rule and rule.pin > 0 and rule.pin <= 9 and not fixed[rule.pin] then

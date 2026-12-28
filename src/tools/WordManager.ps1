@@ -6,7 +6,7 @@
 
 $ErrorActionPreference = 'Stop'
 $install = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\HanLin' -ErrorAction SilentlyContinue).InstallRoot
-$choices = @(Join-Path $PSScriptRoot '..\output\hanlin-tip-x64\HanLinTools.exe')
+$choices = @(Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\IME\output\hanlin-tip-x64\HanLinTools.exe')
 if ($install) { $choices = @(Join-Path $install 'HanLinTools.exe') + $choices }
 $tool = $choices | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 if (-not $tool) { throw '找不到寒淋词库管理工具，请先构建或安装。' }

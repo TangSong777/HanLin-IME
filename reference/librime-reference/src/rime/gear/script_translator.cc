@@ -40,6 +40,7 @@ namespace rime {
 namespace {
 
 constexpr size_t kMaxAutoPhraseLength = 5;
+constexpr size_t kMaxRelearnLength = 7;
 constexpr auto kAutoPhraseInterval = std::chrono::seconds(5);
 
 bool IsSingleHanCharacter(const string& text) {
@@ -113,6 +114,8 @@ class ScriptSyllabifier : public PhraseSyllabifier {
     if (corrector) {
       syllabifier_.EnableCorrection(corrector);
     }
+    if (translator->smart_pinyin())
+      syllabifier_.PreferFullSpellings();
     if (translator->enable_dynamic_numeric()) {
       syllabifier_.EnableDynamicNumeric();
     }
@@ -126,6 +129,9 @@ class ScriptSyllabifier : public PhraseSyllabifier {
 
   virtual Spans Syllabify(const Phrase* phrase);
   size_t BuildSyllableGraph(Prism& prism);
+  bool BuildPath(const PinyinPath& path, const Prism& prism) {
+    return path.BuildGraph(prism, &syllable_graph_);
+  }
   string GetPreeditString(const Phrase& cand) const;
   string GetOriginalSpelling(const Phrase& cand) const;
   bool IsCorrection(const Code& code, size_t code_length) const;
@@ -163,7 +169,8 @@ class ScriptTranslation : public Translation {
         sentence_cutoff_threshold_(sentence_cutoff_threshold) {
     set_exhausted(true);
   }
-  bool Evaluate(Dictionary* dict, UserDictionary* user_dict);
+  bool Evaluate(Dictionary* dict, UserDictionary* user_dict,
+                const PinyinPath* path = nullptr);
   virtual bool Next();
   virtual an<Candidate> Peek();
 
@@ -203,7 +210,6 @@ class ScriptTranslation : public Translation {
   DictEntryCollector::reverse_iterator phrase_iter_;
   UserDictEntryCollector::reverse_iterator user_phrase_iter_;
 
-  const size_t max_corrections_ = 4;
   size_t correction_count_ = 0;
   int max_sentences_ = 1;
   double sentence_cutoff_threshold_ = 0.1;
@@ -224,6 +230,12 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     config->GetBool(name_space_ + "/always_show_comments",
                     &always_show_comments_);
     config->GetBool(name_space_ + "/enable_correction", &enable_correction_);
+    bool hanlin = false;
+    if (name_space_ == "translator" && dict_ && dict_->loaded() &&
+        config->GetBool("hanlin_correction/enabled", &hanlin) && hanlin) {
+      decoder_.reset(new CorrectionDecoder(engine_->context(), config, *dict_->prism()));
+      enable_correction_ = false;
+    }
     config->GetBool(name_space_ + "/enable_dynamic_numeric",
                     &enable_dynamic_numeric_);
     config->GetBool(name_space_ + "/enable_auto_phrase", &enable_auto_phrase_);
@@ -238,12 +250,22 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
       enable_word_completion_ = enable_completion_;
     }
     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
+    config->GetInt(name_space_ + "/max_corrections", &max_corrections_);
+    config->GetInt("hanlin_correction/max_input_length", &max_correction_input_length_);
+    max_corrections_ = std::clamp(max_corrections_, 1, 64);
+    max_correction_input_length_ = std::clamp(max_correction_input_length_, 16, 256);
     poet_.reset(new Poet(language(), config));
   }
   if (enable_correction_) {
     if (auto* corrector = Corrector::Require("corrector")) {
       corrector_.reset(corrector->Create(ticket));
     }
+  }
+  if (name_space_ == "translator") {
+    candidate_reset_connection_ = engine_->context()->property_update_notifier().connect(
+        [this](Context* ctx, const string& name) {
+          if (name == "hanlin_reset_candidate") ResetCandidate(ctx);
+        });
   }
   if (enable_auto_phrase_ && user_dict_) {
     auto* ctx = engine_->context();
@@ -288,18 +310,30 @@ an<Translation> ScriptTranslator::Query(const string& input,
   // the translator should survive translations it creates
   const bool allow_symbols =
       enable_dynamic_symbols_ && !segment.HasTag("calculator");
+  Corrector* correction = corrector_.get();
+  if (correction && input.size() > static_cast<size_t>(max_correction_input_length_))
+    correction = nullptr;
   auto result = New<ScriptTranslation>(
-      this, corrector_.get(), poet_.get(), input, segment.start, end_of_input,
+      this, correction, poet_.get(), input, segment.start, end_of_input,
       max_sentences_, sentence_cutoff_threshold_, allow_symbols);
   if (!result || !result->Evaluate(
                      dict_.get(), enable_user_dict ? user_dict_.get() : NULL)) {
     return nullptr;
   }
-  auto deduped = New<DistinctTranslation>(result);
-  if (contextual_suggestions_) {
-    return poet_->ContextualWeighted(deduped, input, segment.start, this);
-  }
-  return deduped;
+  an<Translation> original = New<DistinctTranslation>(result);
+  if (contextual_suggestions_)
+    original = poet_->ContextualWeighted(original, input, segment.start, this);
+  if (!decoder_ || segment.HasTag("calculator") || engine_->context()->get_option("dumb"))
+    return original;
+
+  return decoder_->Rank(input, segment.start, original, [&](const PinyinPath& path) -> an<Phrase> {
+    auto corrected = New<ScriptTranslation>(
+        this, nullptr, poet_.get(), input, segment.start, end_of_input,
+        1, sentence_cutoff_threshold_, false);
+    if (!corrected->Evaluate(dict_.get(), enable_user_dict ? user_dict_.get() : nullptr, &path))
+      return nullptr;
+    return As<Phrase>(corrected->Peek());
+  });
 }
 
 int ScriptTranslator::core_word_length() const {
@@ -384,20 +418,84 @@ string ScriptTranslator::Spell(const Code& code, const SyllableGraph* graph) {
 }
 
 string ScriptTranslator::GetPrecedingText(size_t start) const {
-  return !contextual_suggestions_ ? string()
-         : start > 0 ? engine_->context()->composition().GetTextBefore(start)
-                     : engine_->context()->commit_history().latest_text();
+  if (!contextual_suggestions_) return {};
+  auto* context = engine_->context();
+  if (start > 0) return context->composition().GetTextBefore(start);
+  const auto& history = context->commit_history();
+  if (history.empty()) return {};
+  const auto& last = history.back();
+  if (decoder_ && (last.type == "punct" || last.type == "raw" || last.type == "thru"))
+    return {};
+  return last.text;
+}
+
+bool ScriptTranslator::DiscardSession() {
+  if (!Memory::DiscardSession()) return false;
+  if (decoder_) decoder_->Undo();
+  return true;
+}
+
+void ScriptTranslator::ResetCandidate(Context* ctx) {
+  const auto word = ctx->get_property("hanlin_reset_candidate");
+  const auto selected = ctx->GetSelectedCandidate();
+  if (!selected || selected->text() != word) return;
+  auto_phrase_characters_.clear();
+  if (decoder_) decoder_->ResetPhrase(word);
+  const auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(selected));
+  // Don't forget the underlying Chinese phrase when removing a derived
+  // emoji, an alternative representation or a different translator's item.
+  if (!user_dict_ || !Language::intelligible(phrase, this) || phrase->text() != word)
+    return;
+  FinishSession();
+  user_dict_->ResetEntry(phrase->entry());
+}
+
+bool ScriptTranslator::WaitingFor(const string& text) const {
+  return !waiting_words_.empty() && !text.empty() &&
+      text.find_first_of("\t\r\n") == string::npos &&
+      waiting_words_.find("\t" + text + "\t") != string::npos;
+}
+
+bool ScriptTranslator::LearnEntry(const DictEntry& entry, bool inferred, bool provisional) {
+  if (!WaitingFor(entry.text))
+    return inferred ? user_dict_->AddEntry(entry, provisional)
+                    : user_dict_->UpdateEntry(entry, 1);
+  // Memorize also visits subphrases of a longer sentence and the source
+  // phrase of a transformed candidate. Only the actual output is explicit.
+  if (!inferred && entry.text != engine_->context()->GetCommitText()) return false;
+  if (!user_dict_->RelearnEntry(entry, provisional)) return false;
+  if (decoder_) decoder_->ResetPhrase(entry.text, provisional ? 2 : 0);
+  if (!relearned_words_.empty()) relearned_words_ += '\t';
+  relearned_words_ += entry.text;
+  return true;
 }
 
 void ScriptTranslator::OnCommit(Context* ctx) {
+  if (name_space_ == "translator") waiting_words_ = ctx->get_property("hanlin_waiting");
+  relearned_words_.clear();
+  if (decoder_ && user_dict_ && user_dict_->loaded() && !user_dict_->readonly() &&
+      !IsUserDictDisabledFor(ctx->input()))
+    decoder_->Commit(ctx);
   Memory::OnCommit(ctx);
-  if (!enable_auto_phrase_ || !user_dict_ || !user_dict_->loaded() ||
-      user_dict_->readonly())
-    return;
-  // Keep inferred entries in the regular commit transaction for undo.
-  keep_auto_phrase_on_clear_ = LearnAutoPhrase(ctx);
-  if (!keep_auto_phrase_on_clear_)
-    auto_phrase_characters_.clear();
+  // A directly chosen symbol or a long phrase may have no user dictionary
+  // entry. Its visible form can still be selected through another spelling.
+  if (!waiting_words_.empty() && relearned_words_.empty() &&
+      ctx->composition().size() == 1 &&
+      ctx->composition().front().status >= Segment::kSelected) {
+    const auto selected = ctx->GetSelectedCandidate();
+    if (selected && WaitingFor(selected->text()) && selected->text() == ctx->GetCommitText()) {
+      relearned_words_ = selected->text();
+      if (decoder_) decoder_->ResetPhrase(relearned_words_);
+    }
+  }
+  if (enable_auto_phrase_ && user_dict_ && user_dict_->loaded() && !user_dict_->readonly()) {
+    // Keep inferred entries in the regular commit transaction for undo.
+    keep_auto_phrase_on_clear_ = LearnAutoPhrase(ctx);
+    if (!keep_auto_phrase_on_clear_)
+      auto_phrase_characters_.clear();
+  }
+  if (!relearned_words_.empty())
+    ctx->set_property("hanlin_relearned", relearned_words_);
 }
 
 bool ScriptTranslator::LearnAutoPhrase(Context* ctx) {
@@ -433,7 +531,22 @@ bool ScriptTranslator::LearnAutoPhrase(Context* ctx) {
         auto_phrase_characters_.clear();
     }
   }
-  if (auto_phrase_characters_.size() == kMaxAutoPhraseLength)
+  // A repeated tap or a run of sentence particles must not seed longer
+  // inferred words either. An explicit dictionary selection still learns.
+  if (decoder_ && !auto_phrase_characters_.empty()) {
+    static const set<string> particles = {"吗", "啊", "呀", "吧", "呢", "啦", "嘛", "哦", "哎"};
+    const auto& previous = auto_phrase_characters_.back().text;
+    if (previous == phrase->text() ||
+        (particles.count(previous) && particles.count(phrase->text())))
+      auto_phrase_characters_.clear();
+  }
+  // Only known removals can use the wider dictionary window. Never infer
+  // unrelated longer phrases from an ordinary run of character selections.
+  size_t window = kMaxAutoPhraseLength;
+  if (!waiting_words_.empty() && max_word_length_ > 0)
+    window = std::clamp(static_cast<size_t>(max_word_length_), kMaxAutoPhraseLength,
+                        kMaxRelearnLength);
+  while (auto_phrase_characters_.size() >= window)
     auto_phrase_characters_.erase(auto_phrase_characters_.begin());
   auto_phrase_characters_.push_back({phrase->text(), phrase->code().front()});
   last_character_commit_time_ = now;
@@ -446,8 +559,16 @@ bool ScriptTranslator::LearnAutoPhrase(Context* ctx) {
        it != auto_phrase_characters_.rend(); ++it) {
     entry.text.insert(0, it->text);
     entry.code.insert(entry.code.begin(), it->syllable);
-    if (entry.code.size() > 1)
-      user_dict_->AddEntry(entry);
+    if (entry.code.size() <= 1) continue;
+    const bool waiting = WaitingFor(entry.text);
+    if (entry.code.size() > kMaxAutoPhraseLength && !waiting) continue;
+    if (!decoder_) {
+      LearnEntry(entry, true);
+      continue;
+    }
+    const int observations = decoder_->ObservePhrase(entry.text, waiting);
+    if (observations >= 2)
+      LearnEntry(entry, true, observations == 2);
   }
   return true;
 }
@@ -491,10 +612,9 @@ bool ScriptTranslator::Memorize(const CommitEntry& commit_entry) {
         entry.custom_code += ' ';
       }
     }
-    return user_dict_->UpdateEntry(entry, 1);
+    return LearnEntry(entry, false);
   }
-  user_dict_->UpdateEntry(commit_entry, 1);
-  return true;
+  return LearnEntry(commit_entry, false);
 }
 
 // ScriptSyllabifier implementation
@@ -600,10 +720,13 @@ static bool has_exact_match_phrase(Ptr ptr, Iter iter, size_t consumed) {
 
 // ScriptTranslation implementation
 
-bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
-  size_t consumed = syllabifier_->BuildSyllableGraph(*dict->prism());
+bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict,
+                                 const PinyinPath* path) {
+  if (path && !syllabifier_->BuildPath(*path, *dict->prism())) return false;
+  size_t consumed = path ? syllabifier_->syllable_graph().interpreted_length
+                         : syllabifier_->BuildSyllableGraph(*dict->prism());
   const auto& syllable_graph = syllabifier_->syllable_graph();
-  bool predict_word = translator_->enable_word_completion() &&
+  bool predict_word = !path && translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
   phrase_ =
@@ -699,7 +822,7 @@ bool ScriptTranslation::Next() {
            syllabifier_->IsCorrection(candidate_->code(),
                                       candidate_->end() - start_) &&
            // limit the number of correction candidates
-           ++correction_count_ > max_corrections_);
+           ++correction_count_ > translator_->max_corrections());
   if (!CheckEmpty()) {
     ++candidate_index_;
     return true;

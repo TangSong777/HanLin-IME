@@ -323,7 +323,7 @@ void Prism::ExpandSearch(const string& key,
   }
 }
 
-SpellingAccessor Prism::QuerySpelling(SyllableId spelling_id) {
+SpellingAccessor Prism::QuerySpelling(SyllableId spelling_id) const {
   return SpellingAccessor(spelling_map_, spelling_id);
 }
 

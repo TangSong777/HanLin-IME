@@ -1072,16 +1072,12 @@ void TestModeTipPlacement() {
 
   const RECT lower_left{166, 202, 238, 244};
   const RECT farther_left{95, 201, 165, 241};
-  const auto avoided = weasel::PlaceModeTip(caret, size, work,
-                                           {lower_left, farther_left}, 4);
-  RECT overlap;
-  Check(avoided && !IntersectRect(&overlap, &*avoided, &lower_left) &&
-            !IntersectRect(&overlap, &*avoided, &farther_left),
-        "avoid all candidate rectangles");
-  Check(avoided && avoided->right < caret.left && avoided->top > caret.bottom,
-        "keep the preferred side when there is room around the candidates");
-
-  const RECT edge_caret{2, 385, 2, 400};
+  const auto fixed = weasel::PlaceModeTip(caret, size, work,
+                                          {lower_left, farther_left}, 4);
+  Check(fixed && fixed->right == 196 && fixed->top == 205,
+        "keep the caret anchor when candidate windows are nearby");
+  RECT overlap{};
+  const RECT edge_caret{2, 385, 3, 400};
   const auto edge = weasel::PlaceModeTip(edge_caret, size, work, {}, 4);
   Check(edge && edge->left >= work.left && edge->top >= work.top &&
             edge->right <= work.right && edge->bottom <= work.bottom &&
@@ -1092,8 +1088,11 @@ void TestModeTipPlacement() {
                                                left_monitor, {}, 6);
   Check(secondary && secondary->right == -316 && secondary->top == 105,
         "honor negative coordinates and scaled gaps");
-  Check(!weasel::PlaceModeTip(caret, size, work, {work}, 4),
-        "keep the tip hidden when a candidate covers all available space");
+  const auto covered = weasel::PlaceModeTip(caret, size, work, {work}, 4);
+  Check(covered && preferred && EqualRect(&*covered, &*preferred),
+        "keep the caret anchor even under a full-screen candidate");
+  Check(!weasel::PlaceModeTip(caret, size, work, {work}, 4, true),
+        "hide a centered tip when a candidate covers all available space");
   Check(!weasel::PlaceModeTip({}, size, work, {}, 4),
         "wait for a real caret");
 }

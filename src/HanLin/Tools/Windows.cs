@@ -380,6 +380,8 @@ namespace HanLin.Tools
             }
             statistics.Controls.Add(ranges, 0, 1);
             AddSection(tabs, "常规", schemeCard, statsCard);
+            var correction = new CorrectionSettings(host, this);
+            AddSection(tabs, "纠错", correction.Options, correction.Preview, correction.Habits);
 
             SettingsCard candidateCard, motionCard;
             var appearance = Group("候选窗", out candidateCard, 25, 24, 40, 30);
@@ -503,8 +505,8 @@ namespace HanLin.Tools
             {
                 try
                 {
-                    host.SaveUiPreferences(initial, draft, initialAutoSync, autoSync.Checked,
-                        initialAutoLexicon, autoLexicon.Checked);
+                    correction.Save(() => host.SaveUiPreferences(initial, draft,
+                        initialAutoSync, autoSync.Checked, initialAutoLexicon, autoLexicon.Checked));
                     Close();
                 }
                 catch (Exception error)
@@ -698,7 +700,7 @@ namespace HanLin.Tools
             var file = Path.Combine(directory, "hanlin_candidate_rules.tsv");
             var original = File.Exists(file) ? File.ReadAllText(file) : "";
             var layout = Theme.Layout(1, 30, 0, 40);
-            layout.Controls.Add(Theme.Label("固定位置 1–9，0 为不固定。权重 -1000 隐藏，其余可填 -100 到 100。"), 0, 0);
+            layout.Controls.Add(Theme.Label("权重 −100 到 100，固定位置 1–9，0 为不固定。待重学的词重新组词后可恢复。"), 0, 0);
             var grid = Theme.Grid();
             grid.ReadOnly = false;
             grid.AllowUserToAddRows = grid.AllowUserToDeleteRows = true;
@@ -706,11 +708,32 @@ namespace HanLin.Tools
             grid.Columns.Add("word", "候选");
             grid.Columns.Add("weight", "权重");
             grid.Columns.Add("pin", "固定位置");
+            grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "reset", HeaderText = "待重学" });
             foreach (string line in original.Split(new[] {'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries))
             {
                 var columns = line.Split('\t');
-                if (columns.Length == 4) grid.Rows.Add(columns);
+                if (columns.Length < 4) continue;
+                bool pending = columns[2] == "-1000" || (columns.Length >= 5 && columns[4] == "relearn");
+                grid.Rows.Add(columns[0], columns[1], pending ? "0" : columns[2], pending ? "0" : columns[3], pending);
             }
+            grid.CurrentCellDirtyStateChanged += (sender, args) =>
+            {
+                if (grid.IsCurrentCellDirty && grid.CurrentCell is DataGridViewCheckBoxCell)
+                    grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+            };
+            grid.CellValueChanged += (sender, args) =>
+            {
+                if (args.RowIndex < 0) return;
+                var cells = grid.Rows[args.RowIndex].Cells;
+                if (args.ColumnIndex == 4 && true.Equals(cells["reset"].Value))
+                {
+                    cells["weight"].Value = "0";
+                    cells["pin"].Value = "0";
+                }
+                else if ((args.ColumnIndex == 2 || args.ColumnIndex == 3) &&
+                         Convert.ToString(cells[args.ColumnIndex].Value).Trim() != "0")
+                    cells["reset"].Value = false;
+            };
             layout.Controls.Add(grid, 0, 1);
             var footer = Theme.Layout(3, 0);
             var status = Theme.Label("", Theme.Small, Theme.Alert);
@@ -731,16 +754,18 @@ namespace HanLin.Tools
                     var fields = row.Cells.Cast<DataGridViewCell>().Select(cell => Convert.ToString(cell.Value).Trim()).ToArray();
                     int weight, pin;
                     if (fields.Take(2).Any(value => value.Length == 0 || value.IndexOfAny(new[] {'\t', '\r', '\n'}) >= 0) ||
-                        !int.TryParse(fields[2], out weight) || (weight != -1000 && (weight < -100 || weight > 100)) ||
+                        !int.TryParse(fields[2], out weight) || weight < -100 || weight > 100 ||
                         !int.TryParse(fields[3], out pin) || pin < 0 || pin > 9 ||
                         !keys.Add(fields[0] + "\t" + fields[1]) ||
-                        (pin > 0 && (weight == -1000 || !positions.Add(fields[0] + "\t" + pin))))
+                        (pin > 0 && !positions.Add(fields[0] + "\t" + pin)))
                     {
                         status.Text = "请检查重复词条、固定位置或数值。";
                         grid.CurrentCell = row.Cells[0];
                         return;
                     }
-                    if (weight != 0 || pin != 0)
+                    if (true.Equals(row.Cells["reset"].Value))
+                        lines.Add(fields[0] + "\t" + fields[1] + "\t0\t0\trelearn");
+                    else if (weight != 0 || pin != 0)
                         lines.Add(fields[0] + "\t" + fields[1] + "\t" + weight + "\t" + pin);
                 }
                 try

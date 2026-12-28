@@ -50,7 +50,7 @@ local function fixture(input, menu, schema_id)
   function e:commit_text(s) outputs[#outputs+1]=s end
   local env={engine=e}; processor.init(env)
   local function key(s)
-    local r = processor.func({repr=function() return s end,release=function() return false end},env)
+    local r = processor.func({repr=function() return s end,release=function() return s:match('^Release%+') ~= nil end},env)
     -- 模拟 Rime：处理器放行的单个字母/数字会进真实输入
     if r == 2 then
       if s:match("^[A-Za-z]$") or s:match("^%d$") then c:push_input(s)
@@ -63,6 +63,27 @@ local function fixture(input, menu, schema_id)
     return r
   end
   return c,env,key,outputs,seg
+end
+
+for _,slash in ipairs({'slash','/'}) do
+  local c,e,k,o=fixture('ni',true,'wanxiang')
+  eq(k(slash),1); eq(e.tail,'/'); eq(#o,0)
+  k('BackSpace'); eq(e.tail,''); eq(c.input,'ni')
+  k(slash); k('h'); k('a'); k('o'); eq(#o,0)
+  k('Return'); eq(o[1],'ni/hao')
+end
+
+do
+  local c,e,k,o,seg=fixture('ma',true,'wanxiang')
+  for page=3,1,-1 do
+    seg.selected_index=page*5
+    eq(k('minus'),2); eq(e.tail,'')
+  end
+  seg.selected_index=0
+  for i=1,20 do eq(k('minus'),1) end
+  eq(e.tail,'-'); eq(#o,0)
+  k('Release+minus'); k('minus'); k('minus'); eq(e.tail,'--')
+  k('KP_Subtract'); k('KP_Subtract'); eq(e.tail,'----')
 end
 
 --------------------------------------------------------------------------

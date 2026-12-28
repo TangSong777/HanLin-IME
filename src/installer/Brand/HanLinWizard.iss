@@ -18,7 +18,12 @@ DisableProgramGroupPage=yes
 DisableFinishedPage=no
 ShowLanguageDialog=no
 LanguageDetectionMethod=locale
+#if HanLinProduct == "IME"
+; PrepareToInstall stops the engine. Versioned TSF DLLs can stay mapped in clients.
+CloseApplications=no
+#else
 CloseApplications=yes
+#endif
 RestartApplications=no
 SetupLogging=yes
 Compression=lzma2

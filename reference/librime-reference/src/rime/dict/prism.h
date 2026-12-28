@@ -83,7 +83,7 @@ class Prism : public MappedFile {
   RIME_DLL void ExpandSearch(const string& key,
                              vector<Match>* result,
                              size_t limit);
-  SpellingAccessor QuerySpelling(SyllableId spelling_id);
+  SpellingAccessor QuerySpelling(SyllableId spelling_id) const;
 
   RIME_DLL size_t array_size() const;
 

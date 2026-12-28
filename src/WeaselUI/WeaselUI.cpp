@@ -130,6 +130,13 @@ VOID CALLBACK UIImpl::OnTimer(_In_ HWND hwnd,
   }
 }
 
+void UI::RenderPanel(const Context& context, RECT caret, int hover, SurfaceSink sink) {
+  if (!panel_hwnd() && !Create(nullptr)) return;
+  ctx_ = context;
+  status_.composing = true;
+  pimpl_->panel.RenderPanel(caret, hover, sink);
+}
+
 HWND UI::panel_hwnd() const {
   if (!pimpl_ || !pimpl_->panel.IsWindow()) return nullptr;
   return pimpl_->panel.m_hWnd;

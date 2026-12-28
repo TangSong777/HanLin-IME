@@ -61,13 +61,21 @@ HRESULT NewService(REFIID iid, void** out);
 HRESULT EnumInputAttributes(IEnumTfDisplayAttributeInfo** out);
 HRESULT InputAttribute(REFGUID id, ITfDisplayAttributeInfo** out);
 
-class CandidateElement final : public SingleInterface<ITfCandidateListUIElementBehavior> {
+class CandidateElement final : public SingleInterface<ITfCandidateListUIElementBehavior>,
+                               public ITfIntegratableCandidateListUIElement {
  public:
   using Action = std::function<void(Command, int, uint32_t)>;
   explicit CandidateElement(Action action) : action_(std::move(action)) {}
   bool Update(ITfContext* context, const State& state);
   void Detach() { action_ = {}; document_.Reset(); }
   bool Visible() const { return shown_; }
+  ULONG STDMETHODCALLTYPE AddRef() override { return SingleInterface::AddRef(); }
+  ULONG STDMETHODCALLTYPE Release() override { return SingleInterface::Release(); }
+  HRESULT STDMETHODCALLTYPE SetIntegrationStyle(GUID style) override;
+  HRESULT STDMETHODCALLTYPE GetSelectionStyle(TfIntegratableCandidateListSelectionStyle* style) override;
+  HRESULT STDMETHODCALLTYPE OnKeyDown(WPARAM key, LPARAM, BOOL* eaten) override;
+  HRESULT STDMETHODCALLTYPE ShowCandidateNumbers(BOOL* show) override;
+  HRESULT STDMETHODCALLTYPE FinalizeExactCompositionString() override;
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override;
   HRESULT STDMETHODCALLTYPE GetDescription(BSTR* out) override;
@@ -88,6 +96,7 @@ class CandidateElement final : public SingleInterface<ITfCandidateListUIElementB
 
  private:
   bool shown_ = true;
+  bool integrated_ = false;
   Action action_;
   ComPtr<ITfDocumentMgr> document_;
   std::vector<std::wstring> items_;

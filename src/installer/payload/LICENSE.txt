@@ -1,4 +1,4 @@
-﻿寒淋输入法 HanLin-IME
+寒淋输入法 HanLin-IME
 许可与第三方声明
 
 寒淋由 TangSong777 开发。安装包包含寒淋 TSF 文本服务、引擎进程、万象全拼词库和 HanLin 内置候选窗。
@@ -9,6 +9,8 @@
 
 拼音引擎基于 librime 1.17.0，许可见 licenses\librime.txt。
 上游源码 https://github.com/rime/librime
+
+引擎所含 Lua、librime-lua、librime-predict 和 librime-octagram 的声明见 licenses\engine-plugins.txt，GPL v3 全文见 licenses\GPL-3.0.txt。
 
 万象拼音 Base 18.2.3 及词库由 amzxyz 与贡献者维护，采用 CC BY 4.0。寒淋保留全拼、调整词表和 Lua 挂载顺序，并添加自身交互配置。许可见 licenses\wanxiang-CC-BY-4.0.txt。
 上游源码 https://github.com/amzxyz/rime-wanxiang/tree/v18.2.3

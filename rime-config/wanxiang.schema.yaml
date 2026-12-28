@@ -114,6 +114,12 @@ grammar:
   weak_collocation_penalty: -100
   rear_penalty: -18
 
+# 整句纠错使用独立的规范音节索引，保留原方案的精确与简拼候选。
+hanlin_correction:
+  enabled: true
+  max_input_length: 96
+  max_operations_per_sentence: 12
+
 # 主翻译器，拼音
 translator:
   dictionary: wanxiang  # 挂载主词库
@@ -124,7 +130,7 @@ translator:
   #  db_class: tabledb           #开启后就不会产生wanxiang.userdb这样的文件夹，会直接输出文本wanxiang.txt同时无法使用同步能力，可设 tabledb〔文本〕或 userdb〔二进制〕
   enable_user_dict: true  # 是否开启自动调频，即开启用户词典
   # enable_sentence: false  #是否开启自动造句
-  # enable_correction: false  #是否开启自动纠错
+  enable_correction: false  # 传统逐音节模糊匹配
   # encode_commit_history: true  # 预留历史上屏自动编码成词
   core_word_length: 4  # >0 启用，按段学词 + 相邻段拼接
   max_word_length: 7  # >0 启用，过长短语不记整词，只加元素权重
@@ -365,7 +371,7 @@ navigator:
 #super_comment_preedit.lua配置：
 super_comment:
   candidate_length: 2  # 候选词辅助码提醒的生效长度，0为关闭  但同时清空其它，应当使用上面开关来处理
-  corrector_type: "〔comment〕"  # 随意更换左右括号，比如"〔comment〕" 不加括号为无括号，comment占位不能动
+  corrector_type: "纠音 comment"  # 由寒淋候选右键菜单显示，保留其他注释的原有用途
   tone_isolate: true  # 是否将数字声调从转换后拼音中隔离出来（true=隔离， false 直接参与转换）例如：nǐ3
   convert_abbrev_preedit: false  #单音节简码是否转换为全拼读音
   cand_type:

@@ -26,7 +26,7 @@ using VertexQueue =
 // 2. 簡拼：用戶輸入了縮寫，明確希望匹配某個字。Penalty ≈ -2.3
 // 3. 補全 (Completion)：用戶還沒打完，算法瞎猜的。Penalty ≈ -3.0
 const double kCompletionPenalty = -2.995732273553991;      // log(0.05)
-const double kCorrectionCredibility = -4.605170185988091;  // log(0.01)
+const double kCorrectionCredibilityPerCost = -0.70;
 
 size_t Syllabifier::MatchLiteral(const string& input) const {
   if (input.empty())
@@ -47,6 +47,51 @@ size_t Syllabifier::MatchLiteral(const string& input) const {
     }
   }
   return 0;
+}
+
+// One unfinished syllable can raise last_type to kAbbreviation for the
+// entire sentence. Retain every split with the minimum number of abbreviated
+// syllables, including tied splits, before walking the two dictionaries.
+static void PreferFullSpelling(SyllableGraph* graph) {
+  const size_t length = graph->interpreted_length;
+  const size_t none = length + 1;
+  vector<size_t> suffix(length + 1, none);
+  suffix[length] = 0;
+  for (auto& from : boost::adaptors::reverse(graph->edges)) {
+    for (const auto& to : from.second) {
+      for (const auto& entry : to.second) {
+        size_t cost = entry.second.type == kAbbreviation ? 1 : 0;
+        suffix[from.first] = (std::min)(suffix[from.first], suffix[to.first] + cost);
+      }
+    }
+  }
+  if (!suffix[0] || suffix[0] == none) return;
+  vector<bool> reachable(length + 1);
+  reachable[0] = true;
+  for (auto from = graph->edges.begin(); from != graph->edges.end();) {
+    if (!reachable[from->first]) {
+      graph->vertices.erase(from->first);
+      from = graph->edges.erase(from);
+      continue;
+    }
+    auto& edges = from->second;
+    for (auto to = edges.begin(); to != edges.end();) {
+      auto& entries = to->second;
+      for (auto item = entries.begin(); item != entries.end();) {
+        size_t cost = item->second.type == kAbbreviation ? 1 : 0;
+        if (suffix[to->first] + cost > suffix[from->first])
+          item = entries.erase(item);
+        else
+          ++item;
+      }
+      if (entries.empty()) to = edges.erase(to);
+      else {
+        reachable[to->first] = true;
+        ++to;
+      }
+    }
+    ++from;
+  }
 }
 
 int Syllabifier::BuildSyllableGraph(const string& input,
@@ -102,6 +147,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
       queue.push(Vertex{props.end_pos, vertex.second});
     }
     prism.CommonPrefixSearch(current_input, &matches);
+    hash_map<SyllableId, size_t> correction_costs;
     if (corrector_) {
       for (auto& m : matches) {
         exact_match_syllables.insert(m.value);
@@ -109,6 +155,7 @@ int Syllabifier::BuildSyllableGraph(const string& input,
       Corrections corrections;
       corrector_->ToleranceSearch(prism, current_input, &corrections, 5);
       for (const auto& m : corrections) {
+        correction_costs[m.first] = m.second.distance;
         for (auto accessor = prism.QuerySpelling(m.first);
              !accessor.exhausted(); accessor.Next()) {
           auto props = accessor.properties();
@@ -152,7 +199,12 @@ int Syllabifier::BuildSyllableGraph(const string& input,
             if (corrector_ && exact_match_syllables.find(m.value) ==
                                   exact_match_syllables.end()) {
               props.is_correction = true;
-              props.credibility = kCorrectionCredibility;
+              props.credibility =
+                  kCorrectionCredibilityPerCost *
+                  static_cast<double>(
+                      correction_costs.count(m.value)
+                          ? correction_costs.at(m.value)
+                          : 5);
             }
             auto it = spellings.find(syllable_id);
             if (it == spellings.end()) {
@@ -284,6 +336,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   DLOG(INFO) << "input length: " << graph->input_length;
   DLOG(INFO) << "syllabified length: " << graph->interpreted_length;
 
+  if (prefer_full_spelling_ && input.size() >= 8 && last_type >= kAbbreviation)
+    PreferFullSpelling(graph);
   Transpose(graph);
 
   return farthest;

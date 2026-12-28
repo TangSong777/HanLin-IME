@@ -24,8 +24,12 @@ function Get-HanLinContentFingerprint([string]$Root, [string[]]$Files) {
 function Get-HanLinSourceFingerprint([string]$SourceRoot) {
     $repo = Split-Path -Parent $SourceRoot
     $files = @(
-        Get-ChildItem -LiteralPath (Join-Path $SourceRoot HanLin),(Join-Path $SourceRoot include),(Join-Path $SourceRoot WeaselUI),
-            (Join-Path $repo 'reference\librime-reference\include') -File -Recurse | Select-Object -ExpandProperty FullName
+        Get-ChildItem -LiteralPath (Join-Path $SourceRoot HanLin),(Join-Path $SourceRoot include),(Join-Path $SourceRoot WeaselUI) -File -Recurse | Select-Object -ExpandProperty FullName
+        # A clean checkout does not contain this optional generated directory.
+        $optionalHeaders = Join-Path $repo 'reference\librime-reference\include'
+        if (Test-Path -LiteralPath $optionalHeaders -PathType Container) {
+            Get-ChildItem -LiteralPath $optionalHeaders -File -Recurse | Select-Object -ExpandProperty FullName
+        }
         Join-Path $SourceRoot 'build-hanlin.ps1'
         Join-Path $SourceRoot 'build-support\Find-Toolchain.ps1'
         Join-Path $SourceRoot 'build-support\HanLinBuild.ps1'

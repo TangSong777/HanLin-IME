@@ -29,7 +29,9 @@ class ContextualTranslation : public PrefetchTranslation {
  private:
   an<Phrase> Evaluate(an<Phrase> phrase);
   void AppendToCache(vector<of<Phrase>>& queue);
+  void PromoteContextMatch();
 
+  bool first_batch_ = true;
   string input_;
   string preceding_text_;
   Grammar* grammar_;

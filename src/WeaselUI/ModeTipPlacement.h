@@ -26,8 +26,23 @@ inline std::optional<RECT> PlaceModeTip(const RECT& caret,
   const LONG below = centered ? caret.bottom - size.cy / 2 : caret.bottom + gap;
   const auto clamp_x = [&](LONG x) { return std::clamp(x, work_area.left, last_x); };
   const auto clamp_y = [&](LONG y) { return std::clamp(y, work_area.top, last_y); };
-  // Include the caret so an edge of the monitor cannot clamp the tip over it.
-  if (!centered) obstacles.push_back(caret);
+
+  // The mode icon follows the insertion caret itself. In the normal caret mode
+  // keep its anchor below and to the left, and only move it when the work area
+  // boundary leaves no complete rectangle there. Candidate windows must not
+  // change this relationship or make the icon jump to another side.
+  if (!centered) {
+    LONG x = left;
+    LONG y = below;
+    if (x < work_area.left) x = caret.right + gap;
+    if (x > last_x) x = last_x;
+    if (y > last_y) y = caret.top - gap - size.cy;
+    if (y < work_area.top) y = work_area.top;
+    if (x >= work_area.left && y >= work_area.top && x <= last_x && y <= last_y)
+      return RECT{x, y, x + size.cx, y + size.cy};
+    return std::nullopt;
+  }
+
   std::vector<LONG> xs{clamp_x(left), work_area.left, last_x};
   std::vector<LONG> ys{clamp_y(below), work_area.top, last_y};
   for (auto& obstacle : obstacles) {

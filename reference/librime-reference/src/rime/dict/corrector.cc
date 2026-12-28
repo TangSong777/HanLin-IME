@@ -140,7 +140,7 @@ void EditDistanceCorrector::ToleranceSearch(const Prism& prism,
   }
 
   // start at the next position of deleted char
-  for (size_t del_pos = 0; del_pos <= max_match; del_pos++) {
+  for (size_t del_pos = 0; del_pos <= max_match && del_pos < key_len; del_pos++) {
     size_t next_node = jump_pos[del_pos];
     for (size_t key_point = del_pos + 1; key_point < key_len;) {
       if (!match_next(next_node, key_point))
@@ -221,24 +221,70 @@ Distance EditDistanceCorrector::RestrictedDistance(const std::string& s1,
   }
   return (uint8_t)d[index(len1, len2)];
 }
+static string PlainPinyin(const string& syllable) {
+  static const std::pair<const char*, char> letters[] = {
+      {"āáǎà", 'a'}, {"ēéěè", 'e'}, {"īíǐì", 'i'}, {"ōóǒò", 'o'},
+      {"ūúǔù", 'u'}, {"üǖǘǚǜ", 'v'}, {"ńňǹ", 'n'}, {"ḿ", 'm'}};
+  string plain;
+  for (size_t i = 0; i < syllable.size();) {
+    if (syllable[i] >= 'a' && syllable[i] <= 'z') {
+      plain += syllable[i++];
+      continue;
+    }
+    const size_t size = static_cast<unsigned char>(syllable[i]) < 0xe0 ? 2 : 3;
+    auto part = syllable.substr(i, size);
+    auto found = std::find_if(std::begin(letters), std::end(letters),
+        [&](const auto& item) { return string(item.first).find(part) != string::npos; });
+    if (found == std::end(letters))
+      return {};
+    plain += found->second;
+    i += size;
+  }
+  if (plain.size() > 6 || plain == "m" || plain == "n" || plain == "ng")
+    return {};
+  return plain;
+}
+
 bool EditDistanceCorrector::Build(const Syllabary& syllabary,
                                   const Script* script,
                                   uint32_t dict_file_checksum,
                                   uint32_t schema_file_checksum) {
-  Syllabary correct_syllabary;
+  Syllabary spellings;
   if (script && !script->empty()) {
-    for (auto& v : *script) {
-      correct_syllabary.insert(v.first);
-    }
+    for (const auto& item : *script) spellings.insert(item.first);
   } else {
-    correct_syllabary = syllabary;
+    spellings = syllabary;
   }
+  auto index = SymDeleteCollector(spellings).Collect(1);
+  return Prism::Build(syllabary, &index, dict_file_checksum, schema_file_checksum);
+}
 
-  SymDeleteCollector collector(correct_syllabary);
-  auto correction_script = collector.Collect((size_t)1);
-
-  return Prism::Build(syllabary, &correction_script, dict_file_checksum,
-                      schema_file_checksum);
+bool EditDistanceCorrector::BuildPinyin(const Syllabary& syllabary,
+                                  const Script* script,
+                                  uint32_t dict_file_checksum,
+                                  uint32_t schema_file_checksum) {
+  // Index canonical, toneless syllables only. Abbreviations and the schema's
+  // permissive aliases remain on the independent original input path.
+  Syllabary canonical;
+  for (const auto& syllable : syllabary) {
+    const auto plain = PlainPinyin(syllable);
+    if (!plain.empty() && (!script || script->empty() || script->count(plain)))
+      canonical.insert(plain);
+  }
+  if (canonical.empty())
+    return false;
+  Script index;
+  for (const auto& plain : canonical) {
+    Spelling entry(plain);
+    entry.properties.tips = plain;
+    index[plain].push_back(entry);
+    for (size_t i = 0; plain.size() > 1 && i < plain.size(); ++i) {
+      if (i && plain[i] == plain[i - 1])
+        continue;
+      index[plain.substr(0, i) + plain.substr(i + 1)].push_back(entry);
+    }
+  }
+  return Prism::Build(canonical, &index, dict_file_checksum, schema_file_checksum);
 }
 EditDistanceCorrector::EditDistanceCorrector(const path& file_path)
     : Prism(file_path) {}
@@ -262,13 +308,14 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
   for (auto subst : keyboard_map[key[0]]) {
     queue.push({0, 0, 1, subst});
   }
+  string query = key;
   for (; !queue.empty(); queue.pop()) {
     auto& rec = queue.front();
     char ch = rec.ch;
-    char& exchange(const_cast<char*>(key.c_str())[rec.idx]);
+    char& exchange = query[rec.idx];
     std::swap(ch, exchange);
     auto val =
-        prism.trie().traverse(key.c_str(), rec.node_pos, rec.idx, rec.idx + 1);
+        prism.trie().traverse(query.c_str(), rec.node_pos, rec.idx, rec.idx + 1);
     std::swap(ch, exchange);
 
     if (val == -2)
@@ -299,23 +346,7 @@ CorrectorComponent::CorrectorComponent()
           {"corrector", "", ".correction.bin"})) {}
 
 Corrector* CorrectorComponent::Create(const Ticket& ticket) noexcept {
-  // Don't use edit distance based correction for now.
-#if 0
-  if (!ticket.schema) return nullptr;
-  Config* config = ticket.schema->config();
-  string prism_name;
-  if (!config->GetString(ticket.name_space + "/prism", &prism_name)) {
-    config->GetString(ticket.name_space + "/dictionary", &prism_name);
-  }
-
-  auto file_path = resolver_->ResolvePath(prism_name);
-
-  auto ed_corrector = New<EditDistanceCorrector>(file_path);
-  if (ed_corrector->Load()) {
-    return Combine(New<NearSearchCorrector>(), ed_corrector);
-  } else {
-    return new NearSearchCorrector();
-  }
-#endif
+  // HanLin ranks complete paths in ScriptTranslator. Other schemas retain
+  // their existing keyboard-neighbor corrector.
   return new NearSearchCorrector();
 }

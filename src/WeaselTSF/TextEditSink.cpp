@@ -79,9 +79,11 @@ STDMETHODIMP WeaselTSF::OnLayoutChange(ITfContext* pContext,
   // Search or after a click), so keep asking TSF for the current selection
   // extent whenever the SSF renderer is active.  This also covers ordinary
   // composing input and avoids leaving the image at the last caret position.
-  const bool track_ssf_caret =
-      _ShouldTrackIdleCaret() && _cand && _cand->style().ssf_enabled &&
-      !_cand->style().ssf_skin.empty();
+  // The mode icon uses the SSF skin, but caret tracking must not depend on
+  // whether the candidate panel itself is currently rendered with SSF.  In
+  // ASCII mode the host handles letters natively and this sink is the only
+  // TSF layout path that can report a caret move after the mode tip appears.
+  const bool track_ssf_caret = _ShouldTrackIdleCaret() && _cand;
   if (lcode == TF_LC_CHANGE &&
       ((_IsComposing() && _status.composing) || track_ssf_caret))
     _UpdateCompositionWindow(pContext);

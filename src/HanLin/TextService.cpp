@@ -1,4 +1,5 @@
 #include "TsfObjects.h"
+#include "InlinePanel.h"
 #include "../include/InputHostCompatibility.h"
 
 #include <X11/keysym.h>
@@ -22,10 +23,9 @@ constexpr int kRelease = 1 << 30;
 constexpr LPARAM kAltContext = 1L << 29;
 constexpr LPARAM kPreviousKeyState = 1L << 30;
 constexpr ULONGLONG kShiftTapTimeout = 500;
-constexpr UINT_PTR kFocusWarmupTimer = 1;
-constexpr UINT kFocusWarmupInterval = 40;
+constexpr UINT kFollowModeTip = WM_APP + 62;
+constexpr UINT kTransportReady = WM_APP + 61;
 constexpr DWORD kFocusProbeTimeout = 30;
-constexpr ULONGLONG kFocusWarmupWindow = 5000;
 std::mutex notify_class;
 
 enum class CallResult { Success, SessionRejected, NotSent, Unavailable };
@@ -181,6 +181,15 @@ int KeyModifiers(const BYTE* keyboard, LPARAM data, bool release) {
   return modifiers;
 }
 
+ComPtr<ITfRange> Selection(ITfContext* context, TfEditCookie cookie) {
+  TF_SELECTION selected{};
+  ULONG fetched = 0;
+  ComPtr<ITfRange> range;
+  if (SUCCEEDED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selected, &fetched)) && fetched)
+    range.Attach(selected.range);
+  return range;
+}
+
 void MoveSelection(ITfContext* context, ITfRange* range, TfEditCookie cookie,
                    LONG offset, bool at_end) {
   ComPtr<ITfRange> caret;
@@ -193,6 +202,28 @@ void MoveSelection(ITfContext* context, ITfRange* range, TfEditCookie cookie,
   }
   const TF_SELECTION selection{caret.Get(), {TF_AE_NONE, FALSE}};
   context->SetSelection(cookie, 1, &selection);
+}
+
+// A failed insertion may already be queued by the editor. Only a replacement
+// of existing inline preedit can be checked for a transient rejection.
+std::optional<std::array<LONG, 3>> CommitExtent(ITfContext* context, TfEditCookie cookie,
+                                                ITfRange* target) {
+  ComPtr<ITfRange> end;
+  ComPtr<ITfRangeACP> acp, edit;
+  LONG position = 0, length = 0, start = 0, count = 0;
+  if (FAILED(target->QueryInterface(IID_PPV_ARGS(&edit))) ||
+      FAILED(edit->GetExtent(&start, &count)) || count <= 0 ||
+      FAILED(context->GetEnd(cookie, &end)) || FAILED(end.As(&acp)) ||
+      FAILED(acp->GetExtent(&position, &length))) return std::nullopt;
+  return std::array<LONG, 3>{start, count, position};
+}
+
+bool ContainsPreedit(ITfRange* range, TfEditCookie cookie, const std::wstring& expected) {
+  if (expected.empty()) return false;
+  std::wstring current(expected.size() + 1, L'\0');
+  ULONG read = 0;
+  return SUCCEEDED(range->GetText(cookie, 0, current.data(), static_cast<ULONG>(current.size()), &read)) &&
+      read == expected.size() && current.compare(0, read, expected) == 0;
 }
 
 HRESULT Insert(ITfContext* context, TfEditCookie cookie, const std::wstring& text) {
@@ -208,6 +239,7 @@ HRESULT Insert(ITfContext* context, TfEditCookie cookie, const std::wstring& tex
 class TextService final : public ITfTextInputProcessorEx,
                           public ITfThreadMgrEventSink,
                           public ITfThreadFocusSink,
+                          public ITfActiveLanguageProfileNotifySink,
                           public ITfKeyEventSink,
                           public ITfCompositionSink,
                           public ITfDisplayAttributeProvider,
@@ -215,12 +247,15 @@ class TextService final : public ITfTextInputProcessorEx,
                           public ITfTextLayoutSink,
                           public ITfCompartmentEventSink {
  public:
+  ~TextService() { StopFocusWarmup(); }
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
     if (!out) return E_POINTER;
     *out = nullptr;
     if (iid == IID_IUnknown || iid == IID_ITfTextInputProcessor || iid == IID_ITfTextInputProcessorEx)
       *out = static_cast<ITfTextInputProcessorEx*>(this);
     else if (iid == IID_ITfThreadMgrEventSink) *out = static_cast<ITfThreadMgrEventSink*>(this);
+    else if (iid == IID_ITfActiveLanguageProfileNotifySink)
+      *out = static_cast<ITfActiveLanguageProfileNotifySink*>(this);
     else if (iid == IID_ITfThreadFocusSink) *out = static_cast<ITfThreadFocusSink*>(this);
     else if (iid == IID_ITfKeyEventSink) *out = static_cast<ITfKeyEventSink*>(this);
     else if (iid == IID_ITfCompositionSink) *out = static_cast<ITfCompositionSink*>(this);
@@ -255,6 +290,8 @@ class TextService final : public ITfTextInputProcessorEx,
     advised_keys_ = true;
     manager_cookie_ = Advise(manager, IID_ITfThreadMgrEventSink, static_cast<ITfThreadMgrEventSink*>(this));
     focus_cookie_ = Advise(manager, IID_ITfThreadFocusSink, static_cast<ITfThreadFocusSink*>(this));
+    profile_cookie_ = Advise(manager, IID_ITfActiveLanguageProfileNotifySink,
+                             static_cast<ITfActiveLanguageProfileNotifySink*>(this));
     manager_.As(&ui_manager_);
     conversion_ = GetCompartment(manager, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION);
     conversion_cookie_ = Advise(conversion_.Get(), IID_ITfCompartmentEventSink, static_cast<ITfCompartmentEventSink*>(this));
@@ -274,7 +311,8 @@ class TextService final : public ITfTextInputProcessorEx,
     }
     ComPtr<ITfDocumentMgr> focused;
     manager_->GetFocus(&focused);
-    activation_ready_ = true;
+    // Some hosts recreate the TIP on a keyboard switch without OnActivated.
+    BeginProfileActivation();
     FocusDocument(focused.Get());
     if (!token_) transport_.WakeIfMissing();
     return S_OK;
@@ -282,9 +320,10 @@ class TextService final : public ITfTextInputProcessorEx,
 
   HRESULT STDMETHODCALLTYPE Deactivate() override {
     activation_ready_ = false;
+    Unadvise(manager_.Get(), profile_cookie_);
+    StopFocusWarmup();
     FocusDocument(nullptr);
-    Send(Command::Close);
-    token_ = 0;
+    ResetSession(Command::Close);
     if (notify_) {
       std::lock_guard<std::mutex> lock(notify_class);
       DestroyWindow(notify_);
@@ -323,10 +362,22 @@ class TextService final : public ITfTextInputProcessorEx,
   HRESULT STDMETHODCALLTYPE OnSetThreadFocus() override { return RefreshFocusedDocument(); }
   HRESULT STDMETHODCALLTYPE OnKillThreadFocus() override {
     shift_tap_.reset();
-    if (!context_ && !detached_target_) Send(Command::Blur);
+    if (!context_ && !detached_target_) ResetSession(Command::Blur);
     FocusDocument(nullptr);
     return S_OK;
   }
+  HRESULT STDMETHODCALLTYPE OnActivated(REFCLSID tip, REFGUID profile, BOOL active) override {
+    if (tip != kTip || profile != kProfile || !advised_keys_) return S_OK;
+    if (!active) {
+      activation_ready_ = false;
+      StopFocusWarmup();
+      FocusDocument(nullptr);
+      return S_OK;
+    }
+    BeginProfileActivation();
+    return RefreshFocusedDocument();
+  }
+
   HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL focus) override {
     return focus ? RefreshFocusedDocument() : OnKillThreadFocus();
   }
@@ -352,7 +403,7 @@ class TextService final : public ITfTextInputProcessorEx,
   HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition* composition) override {
     if (composition == composition_.Get()) {
       composition_.Reset();
-      Send(Command::Clear);
+      ResetSession(Command::Clear);
       ResetInput();
     }
     return S_OK;
@@ -369,31 +420,37 @@ class TextService final : public ITfTextInputProcessorEx,
     BOOL changed = FALSE;
     if (context != context_.Get() || !changes ||
         FAILED(changes->GetSelectionStatus(&changed)) || !changed) return S_OK;
-    if (!composition_) {
-      pending_commit_.clear();
-      return S_OK;
-    }
-    TF_SELECTION selected{};
-    ULONG fetched = 0;
-    if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selected, &fetched)) || !fetched) return S_OK;
-    ComPtr<ITfRange> selection;
-    selection.Attach(selected.range);
-    ComPtr<ITfRange> range;
-    if (FAILED(composition_->GetRange(&range))) return S_OK;
+    QueueModeFollow();
+    // Reading the host selection can re-enter TSF and detach this context.
+    // Only cancel the spelling that was active on entry.
+    const auto generation = generation_;
+    const auto composition = composition_;
+    auto range = popup_selection_;
+    const bool popup = range != nullptr;
+    if (!popup && (!composition || FAILED(composition->GetRange(&range)))) return S_OK;
+    auto selection = Selection(context, cookie);
+    if (!selection || !range || generation != generation_) return S_OK;
     LONG left = 0;
     LONG right = 0;
     if (SUCCEEDED(selection->CompareStart(cookie, range.Get(), TF_ANCHOR_START, &left)) &&
         SUCCEEDED(selection->CompareEnd(cookie, range.Get(), TF_ANCHOR_END, &right)) &&
-        (left < 0 || right > 0)) {
-      Send(Command::Clear);
+        (popup ? (left != 0 || right != 0) : (left < 0 || right > 0)) &&
+        generation == generation_ && context == context_.Get() &&
+        (popup ? popup_selection_.Get() == range.Get() : composition_.Get() == composition.Get())) {
+      ResetSession(Command::Clear);
       ResetInput();
     }
     return S_OK;
   }
 
   HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context, TfLayoutCode code, ITfContextView*) override {
-    if (!composition_ || context != context_.Get()) return S_OK;
-    if (code == TF_LC_DESTROY) SendPlacement({});
+    if (context != context_.Get()) return S_OK;
+    if (code == TF_LC_CHANGE || code == TF_LC_CREATE) QueueModeFollow();
+    if (!HasDocumentAnchor()) return S_OK;
+    if (code == TF_LC_DESTROY) {
+      panel_.Hide();
+      SendPlacement({});
+    }
     else if (code == TF_LC_CHANGE || code == TF_LC_CREATE)
       RequestEdit(context, client_, TF_ES_ASYNCDONTCARE | TF_ES_READ, [this, keep = ComPtr<ITfTextInputProcessorEx>(this),
                    current = ComPtr<ITfContext>(context)](TfEditCookie cookie) {
@@ -404,7 +461,7 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   HRESULT STDMETHODCALLTYPE OnChange(REFGUID id) override {
-    if (changing_mode_) return S_OK;
+    if (changing_mode_ || !activation_ready_ || profile_pending_) return S_OK;
     LONG value = 0;
     if (id == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE && ReadInteger(open_.Get(), value) && !value)
       SetCompartment(open_.Get(), 1);
@@ -455,8 +512,12 @@ class TextService final : public ITfTextInputProcessorEx,
     if (!shift_key && !release) shift_tap_.reset();
     // ASCII mode is native keyboard input. In particular, do not claim the
     // preview and then try to give the key back after an edit-session request.
-    if (ascii_ && !shift_key) return {};
+    if (!activation_ready_ || (ascii_ && !shift_key)) return {};
     if (word >= 256 || (!shift_key && release && !composing)) return {};
+    // Plain letter releases have no action in the bundled schema. Avoid a
+    // second write lock, engine snapshot and popup redraw for each letter.
+    // Shift, Backspace and keypad bindings still receive their releases.
+    if (release && vk >= 'A' && vk <= 'Z') return {};
 
     BYTE keyboard[256]{};
     if (!GetKeyboardState(keyboard)) {
@@ -504,7 +565,7 @@ class TextService final : public ITfTextInputProcessorEx,
     if (!key.symbol) return S_OK;
     if (context != context_.Get() || (detached_target_ && detached_target_ != key.detached_target))
       AttachContext(context);
-    if (!EnsureSession() && pending_commit_.empty()) return S_OK;
+    if (!EnsureSession()) return S_OK;
     if (token_) StopFocusWarmup();
     const bool shift = key.symbol == XK_Shift_L || key.symbol == XK_Shift_R;
     if (key.detached_target || (shift && !composing_)) {
@@ -520,8 +581,6 @@ class TextService final : public ITfTextInputProcessorEx,
     RequestEdit(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
         [this, context, key, shift, eaten, generation = generation_](TfEditCookie cookie) {
           if (context != context_.Get() || generation != generation_) return S_OK;
-          const auto written = FlushCommit(context, cookie);
-          if (FAILED(written)) return written;
           State state;
           if (!SendKey(key, shift, state, cookie)) return S_OK;
           return Accept(context, cookie, std::move(state), eaten);
@@ -538,7 +597,99 @@ class TextService final : public ITfTextInputProcessorEx,
       press[1] = (key.modifiers & ~kRelease) | kShift;
       if (!SendInput(Command::Key, press, state, cookie)) return false;
     }
-    return SendInput(Command::Key, args, state, cookie);
+    if (!SendInput(Command::Key, args, state, cookie)) return false;
+    if (shift && !feedback && !key.detached_target && state.ascii != ascii_)
+      TrackModeTip(args, 2);
+    if (state.input_revision) {
+      if (!cookie || !state.composing || !state.commit.empty()) state.snapshot.clear();
+      spelling_.clear();
+      return true;
+    }
+    // Keep only a verified, uncommitted sequence. Never infer raw keys from
+    // formatted annotations, selected Chinese text or prior commits.
+    if (!cookie || !state.composing || !state.commit.empty() ||
+        (!state.handled && !(key.modifiers & kRelease))) {
+      spelling_.clear();
+    } else if (!(key.modifiers & kRelease)) {
+      if (key.symbol >= 'a' && key.symbol <= 'z' && spelling_.size() < kLegacySpellingBytes)
+        spelling_.push_back(static_cast<char>(key.symbol));
+      else if (key.symbol == XK_BackSpace && !spelling_.empty())
+        spelling_.pop_back();
+      else
+        spelling_.clear();
+    }
+    if (!MatchesSpelling(state)) spelling_.clear();
+    return true;
+  }
+
+  bool MatchesSpelling(const State& state) const {
+    if (spelling_.empty() || state.caret != state.preedit.size()) return false;
+    size_t index = 0;
+    for (auto ch : state.preedit) {
+      if (ch == L'\'' || ch == L' ') continue;
+      if (index == spelling_.size() || ch != spelling_[index++]) return false;
+    }
+    return index == spelling_.size();
+  }
+
+  bool RestoreSpelling() {
+    if (!snapshot_.empty()) {
+      const auto generation = generation_;
+      const auto token = token_;
+      const auto snapshot = snapshot_;
+      State restored;
+      for (size_t offset = 0; offset < snapshot.size(); offset += kChunkBytes) {
+        const auto length = (std::min)(kChunkBytes, snapshot.size() - offset);
+        std::array<int32_t, 6> words{};
+        for (size_t i = 0; i < length; ++i) {
+          const auto ch = snapshot[offset + i];
+          if (ch < 32 || ch > 126) return false;
+          words[i / 4] |= static_cast<int32_t>(ch) << (8 * (i % 4));
+        }
+        words[4] = static_cast<int32_t>(offset | (length << 16));
+        if (offset + length == snapshot.size()) words[4] |= kLastChunk;
+        if (Call(Command::RestoreChunk, words, restored) != CallResult::Success ||
+            generation != generation_ || token != token_ || !restored.handled ||
+            !restored.commit.empty()) return false;
+      }
+      return restored.composing && restored.snapshot == snapshot &&
+             restored.preedit == preedit_;
+    }
+    std::array<int32_t, 6> words{};
+    for (size_t i = 0; i < spelling_.size(); ++i)
+      words[i / 4] |= static_cast<int32_t>(spelling_[i]) << (8 * (i % 4));
+    State restored;
+    return Call(Command::RestoreSpelling, words, restored) == CallResult::Success &&
+        restored.handled && restored.commit.empty() && restored.composing &&
+        restored.preedit == preedit_ && MatchesSpelling(restored);
+  }
+
+  void TrackModeTip(const std::array<int32_t, 6>& args, size_t flags) {
+    mode_follow_until_ = GetTickCount64() + kModeTipDuration;
+    last_tip_.reset();
+    if (args[flags] & kModeTipAtCaret) last_tip_ = POINT{args[3], args[4]};
+  }
+
+  // Collapse bursts of TSF selection/layout changes into one read after the
+  // editor releases its write lock. Never poll or refresh the hide deadline.
+  void QueueModeFollow() {
+    if (!mode_read_pending_ && notify_ && GetTickCount64() < mode_follow_until_)
+      mode_read_pending_ = PostMessageW(notify_, kFollowModeTip, 0, 0) != FALSE;
+  }
+
+  void FollowModeTip() {
+    mode_read_pending_ = false;
+    if (!token_ || !context_ || GetTickCount64() >= mode_follow_until_) return;
+    RequestEdit(context_.Get(), client_, TF_ES_SYNC | TF_ES_READ, [this](TfEditCookie cookie) {
+      const auto caret = LocateCaret(context_.Get(), cookie);
+      if (!caret || (last_tip_ && last_tip_->x == caret->left && last_tip_->y == caret->bottom))
+        return S_OK;
+      State reply;
+      Request request{kProtocolVersion, Command::MoveModeTip, token_, {caret->left, caret->bottom}};
+      if (transport_.Call(request, reply, false, nullptr, 12) && reply.session == token_)
+        last_tip_ = POINT{caret->left, caret->bottom};
+      return S_OK;
+    });
   }
 
   void AddModeCaret(std::array<int32_t, 6>& args, size_t flag_slot,
@@ -564,56 +715,82 @@ class TextService final : public ITfTextInputProcessorEx,
 
   HRESULT Accept(ITfContext* context, TfEditCookie cookie, State state, BOOL* eaten = nullptr) {
     if (eaten) *eaten = state.handled;
+    if (state.input_revision) {
+      // The request id is also the commit token. Reserve it before calling
+      // into the editor, which can re-enter TSF during an insertion.
+      if (state.session != token_ || state.input_revision <= applied_revision_) return S_OK;
+      applied_revision_ = state.input_revision;
+    }
     const bool committed = !state.commit.empty();
     if (committed) {
-      pending_commit_ = std::move(state.commit);
-      const auto written = FlushCommit(context, cookie);
+      const auto generation = generation_;
+      // In popup mode the editor sees one insertion, never a composing range
+      // that can expand over already committed text during a layout refresh.
+      popup_selection_.Reset();
+      const auto written = composition_ ? EndComposition(context, cookie, state.commit)
+                                        : Insert(context, cookie, state.commit);
       if (FAILED(written)) {
-        EndElements();
-        SendPlacement({});
+        if (generation == generation_) {
+          auto unfinished = std::move(composition_);
+          if (unfinished) unfinished->EndComposition(cookie);
+          ResetSession(Command::Clear);
+          ResetInput(cookie);
+        }
         return written;
       }
+      if (generation != generation_) return S_OK;
     }
 
+    const auto generation = generation_;
+    if (state.input_revision && state.input_revision != applied_revision_) return S_OK;
     const auto applied = ApplyComposition(context, cookie, state);
+    if (generation != generation_ || context != context_.Get() ||
+        (state.input_revision && state.input_revision != applied_revision_)) return S_OK;
     if (FAILED(applied)) {
       if (eaten && !committed) *eaten = FALSE;
-      Send(Command::Clear);
+      ResetSession(Command::Clear);
       ResetInput(cookie);
       return applied;
     }
     composing_ = state.composing;
+    snapshot_ = state.composing && !committed ? state.snapshot : std::wstring();
     UpdateMode(state.ascii);
+    preedit_ = state.preedit;
+    if (RequiresInlineComposition()) panel_.Update(state);
     UpdateElements(context, state);
-    if (composition_ && context == context_.Get()) Place(context, cookie);
+    if (HasDocumentAnchor() && context == context_.Get()) Place(context, cookie);
     return S_OK;
   }
 
-  HRESULT FlushCommit(ITfContext* context, TfEditCookie cookie) {
-    if (pending_commit_.empty()) return S_OK;
-    auto text = std::move(pending_commit_);
-    pending_commit_.clear();
-    const auto generation = generation_;
-    const auto written = composition_ ? EndComposition(context, cookie, text) : Insert(context, cookie, text);
-    if (FAILED(written) && generation == generation_) pending_commit_ = std::move(text);
-    return written;
-  }
+  bool HasDocumentAnchor() const { return popup_selection_ || composition_; }
 
   HRESULT ApplyComposition(ITfContext* context, TfEditCookie cookie, const State& state) {
-    if (!state.composing) return composition_ ? EndComposition(context, cookie, L"") : S_OK;
+    if (!state.composing) {
+      popup_selection_.Reset();
+      return composition_ ? EndComposition(context, cookie, L"") : S_OK;
+    }
+    // Keep the input mode stable until the spelling ends. A floating panel
+    // needs only the original selection for cancellation on caret movement.
+    if (popup_selection_) return S_OK;
+    const bool inline_text = state.inline_preedit || (flags_ & TF_TMF_UIELEMENTENABLEDONLY) ||
+        RequiresInlineComposition();
+    const auto generation = generation_;
+    if (!composition_ && !inline_text) {
+      auto selection = Selection(context, cookie);
+      if (!selection) return E_FAIL;
+      if (generation == generation_) popup_selection_ = std::move(selection);
+      return S_OK;
+    }
     if (!composition_) {
       const auto result = BeginComposition(context, cookie);
-      if (FAILED(result)) return result;
+      if (FAILED(result) || generation != generation_) return result;
     }
-    const bool inline_text = state.inline_preedit || (flags_ & TF_TMF_UIELEMENTENABLEDONLY);
-    const auto text = inline_text ? state.preedit.c_str() : L"";
-    const LONG size = inline_text ? static_cast<LONG>(state.preedit.size()) : 0;
     ComPtr<ITfRange> range;
     HRESULT result = composition_->GetRange(&range);
     if (FAILED(result)) return result;
-    result = range->SetText(cookie, 0, text, size);
-    if (FAILED(result)) return result;
-    if (inline_text && attribute_ != TF_INVALID_GUIDATOM) {
+    result = range->SetText(cookie, 0, state.preedit.c_str(), static_cast<LONG>(state.preedit.size()));
+    if (FAILED(result) || generation != generation_) return result;
+    if (attribute_ != TF_INVALID_GUIDATOM) {
       ComPtr<ITfProperty> attr;
       if (SUCCEEDED(context->GetProperty(GUID_PROP_ATTRIBUTE, &attr))) {
         VARIANT value{};
@@ -622,7 +799,7 @@ class TextService final : public ITfTextInputProcessorEx,
         attr->SetValue(cookie, range.Get(), &value);
       }
     }
-    MoveSelection(context, range.Get(), cookie, inline_text ? static_cast<LONG>(state.caret) : 0, false);
+    MoveSelection(context, range.Get(), cookie, static_cast<LONG>(state.caret), false);
     return S_OK;
   }
 
@@ -640,38 +817,75 @@ class TextService final : public ITfTextInputProcessorEx,
   HRESULT EndComposition(ITfContext* context, TfEditCookie cookie, const std::wstring& text) {
     auto composition = composition_;
     ComPtr<ITfRange> range;
-    auto written = composition->GetRange(&range);
-    if (SUCCEEDED(written)) written = range->SetText(cookie, 0, text.c_str(), static_cast<LONG>(text.size()));
+    const auto generation = generation_;
+    const auto result = composition->GetRange(&range);
+    if (FAILED(result)) return result;
+    const auto size = static_cast<LONG>(text.size());
+    const auto before = size ? CommitExtent(context, cookie, range.Get()) : std::nullopt;
+    ClearPreeditAttribute(context, cookie, range.Get());
+    if (generation != generation_ || composition_.Get() != composition.Get()) return S_OK;
+    HRESULT written = range->SetText(cookie, 0, text.c_str(), size);
+    // Never carry a failed commit into another key or a new selection.
+    if (FAILED(written) && before && (*before)[1] != size &&
+        CommitExtent(context, cookie, range.Get()) == before &&
+        ContainsPreedit(range.Get(), cookie, preedit_) &&
+        generation == generation_ && composition_.Get() == composition.Get() && context == context_.Get())
+      written = range->SetText(cookie, 0, text.c_str(), size);
     if (FAILED(written)) return written;
+    if (generation != generation_ || composition_.Get() != composition.Get()) return S_OK;
 
     composition_.Reset();
-    ComPtr<ITfProperty> attr;
-    if (SUCCEEDED(context->GetProperty(GUID_PROP_ATTRIBUTE, &attr))) attr->Clear(cookie, range.Get());
     MoveSelection(context, range.Get(), cookie, 0, true);
     // At this point the text is already submitted, even if ending the composition fails.
     composition->EndComposition(cookie);
     return S_OK;
   }
 
+  static void ClearPreeditAttribute(ITfContext* context, TfEditCookie cookie, ITfRange* range) {
+    ComPtr<ITfProperty> attr;
+    if (SUCCEEDED(context->GetProperty(GUID_PROP_ATTRIBUTE, &attr))) attr->Clear(cookie, range);
+  }
+
   void CancelComposition(std::optional<TfEditCookie> cookie) {
+    popup_selection_.Reset();
     if (!composition_ || !context_) return;
-    auto cancel = [composition = std::move(composition_)](TfEditCookie edit) {
+    auto cancel = [composition = std::move(composition_), expected = std::move(preedit_),
+                   context = context_](TfEditCookie edit) {
       ComPtr<ITfRange> range;
-      if (SUCCEEDED(composition->GetRange(&range))) range->SetText(edit, 0, L"", 0);
+      if (SUCCEEDED(composition->GetRange(&range))) {
+        ClearPreeditAttribute(context.Get(), edit, range.Get());
+        if (ContainsPreedit(range.Get(), edit, expected)) range->SetText(edit, 0, L"", 0);
+      }
       return composition->EndComposition(edit);
     };
     if (cookie) cancel(*cookie);
     else RequestEdit(context_.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, std::move(cancel));
   }
 
+  bool RequiresInlineComposition() const {
+    const auto foreground = GetForegroundWindow();
+    if (!foreground || GetWindowThreadProcessId(foreground, nullptr) != GetCurrentThreadId())
+      return false;
+    wchar_t type[64]{};
+    GetClassNameW(foreground, type, 64);
+    return (flags_ & TF_TMF_IMMERSIVEMODE) || !wcscmp(type, L"Windows.UI.Core.CoreWindow");
+  }
+
   void Place(ITfContext* context, TfEditCookie cookie) {
-    if (!composition_ || !show_popup_ || (flags_ & TF_TMF_UIELEMENTENABLEDONLY)) {
+    if (!HasDocumentAnchor() || !show_popup_ || (flags_ & TF_TMF_UIELEMENTENABLEDONLY)) {
+      panel_.Hide();
       SendPlacement({});
       return;
     }
     HWND owner = nullptr;
-    if (const auto caret = LocateCaret(context, cookie, &owner))
-      SendPlacement(caret);
+    if (const auto caret = LocateCaret(context, cookie, &owner)) {
+      if (RequiresInlineComposition() && panel_.Show(notify_, *caret)) {
+        SendPlacement({});
+        return;
+      }
+      panel_.Hide();
+      SendPlacement(caret, RequiresInlineComposition() ? kInlinePlacement : 0);
+    }
     else if (owner)
       PlaceOnMonitor(owner);
     else
@@ -728,6 +942,7 @@ class TextService final : public ITfTextInputProcessorEx,
 
   void AcceptDetached(HWND target, const State& state) {
     // With no editor, a candidate may end the session but has nowhere to insert text.
+    snapshot_.clear();
     composing_ = state.composing;
     detached_target_ = composing_ ? target : nullptr;
     UpdateMode(state.ascii);
@@ -765,6 +980,7 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   void EndElements() {
+    panel_.Hide();
     if (element_) element_->Detach();
     if (ui_manager_ && element_id_ != kNoElement) ui_manager_->EndUIElement(element_id_);
     element_id_ = kNoElement;
@@ -775,25 +991,29 @@ class TextService final : public ITfTextInputProcessorEx,
   void CandidateAction(Command command, int value, uint32_t revision) {
     if (revision && token_ && detached_target_) {
       if (detached_target_ != DetachedTarget(context_.Get())) {
-        Send(Command::Clear);
+        ResetSession(Command::Clear);
         ResetInput();
         return;
       }
       State state;
-      if (Call(command, {value, static_cast<int32_t>(revision)}, state) == CallResult::Success && state.handled)
+      if (SendCandidate(command, value, revision, state) == CallResult::Success && state.handled)
         AcceptDetached(detached_target_, state);
       return;
     }
-    if (!revision || !token_ || !pending_commit_.empty() || !TestContext(context_.Get())) return;
+    if (!revision || !token_ || !TestContext(context_.Get())) return;
     RequestEdit(context_.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE,
         [this, keep = ComPtr<ITfTextInputProcessorEx>(this), current = context_,
          generation = generation_, token = token_, command, value, revision](TfEditCookie cookie) {
           if (generation != generation_ || token != token_ || current.Get() != context_.Get()) return S_OK;
           State state;
-          if (Call(command, {value, static_cast<int32_t>(revision)}, state) != CallResult::Success) {
+          if (SendCandidate(command, value, revision, state) != CallResult::Success) {
+            token_ = 0;
             ResetInput(cookie);
             return S_OK;
           }
+          if (state.handled && command != Command::Highlight) spelling_.clear();
+          if (state.handled && command == Command::Clear && value == 1)
+            state.commit = preedit_;
           return state.handled ? Accept(current.Get(), cookie, std::move(state)) : S_OK;
         });
   }
@@ -811,17 +1031,27 @@ class TextService final : public ITfTextInputProcessorEx,
     return S_OK;
   }
 
+  void BeginProfileActivation() {
+    activation_ready_ = true;
+    profile_pending_ = true;
+    mode_initialized_ = false;
+    // The preview of the first letter must reach HandleKey even during cold start.
+    ascii_ = false;
+    shift_tap_.reset();
+    shortcut_keys_.reset();
+  }
+
   void AttachContext(ITfContext* context) {
     if (context == context_.Get() && !detached_target_) {
-      if (!token_ && !warmup_deadline_ && TestContext(context)) StartFocusWarmup();
+      if ((!token_ || profile_pending_) && !warmup_wait_ && TestContext(context)) StartFocusWarmup();
       return;
     }
     StopFocusWarmup();
+    mode_follow_until_ = 0;
     ResetInput();
     Unadvise(context_.Get(), edit_cookie_);
     Unadvise(context_.Get(), layout_cookie_);
-    Send(Command::Clear);
-    Send(Command::Blur);
+    ResetSession(Command::Blur);
     context_ = context;
     if (TestContext(context)) {
       edit_cookie_ = Advise(context, IID_ITfTextEditSink, static_cast<ITfTextEditSink*>(this));
@@ -832,10 +1062,23 @@ class TextService final : public ITfTextInputProcessorEx,
 
   void StartFocusWarmup() {
     if (!activation_ready_) return;
-    if (WarmFocusedSession()) return;
+    if (WarmFocusedSession() || !notify_) return;
+    StopFocusWarmup();
+    warmup_event_ = transport_.ReadyEvent();
+    if (warmup_event_) {
+      warmup_notice_ = {notify_, ++warmup_id_};
+      warmup_wait_ = CreateThreadpoolWait(OnReady, &warmup_notice_, nullptr);
+      if (warmup_wait_) SetThreadpoolWait(warmup_wait_, warmup_event_, nullptr);
+      else StopFocusWarmup();
+    }
     transport_.WakeIfMissing();
-    if (notify_ && SetTimer(notify_, kFocusWarmupTimer, kFocusWarmupInterval, nullptr))
-      warmup_deadline_ = GetTickCount64() + kFocusWarmupWindow;
+  }
+
+  struct ReadyNotice { HWND window; WPARAM id; };
+
+  static void CALLBACK OnReady(PTP_CALLBACK_INSTANCE, void* context, PTP_WAIT, TP_WAIT_RESULT) {
+    const auto& notice = *static_cast<ReadyNotice*>(context);
+    PostMessageW(notice.window, kTransportReady, notice.id, 0);
   }
 
   bool WarmFocusedSession() {
@@ -847,15 +1090,19 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   void StopFocusWarmup() {
-    if (warmup_deadline_ && notify_) KillTimer(notify_, kFocusWarmupTimer);
-    warmup_deadline_ = 0;
+    if (warmup_wait_) {
+      SetThreadpoolWait(warmup_wait_, nullptr, nullptr);
+      WaitForThreadpoolWaitCallbacks(warmup_wait_, TRUE);
+      CloseThreadpoolWait(std::exchange(warmup_wait_, nullptr));
+    }
+    if (warmup_event_) CloseHandle(std::exchange(warmup_event_, nullptr));
   }
 
-  void RetryFocusWarmup() {
-    if (!warmup_deadline_) return;
-    if (GetTickCount64() >= warmup_deadline_ || !TestContext(context_.Get()) ||
-        composing_ || detached_target_ || WarmFocusedSession())
-      StopFocusWarmup();
+  void TransportReady(WPARAM id) {
+    if (!warmup_wait_ || id != warmup_id_) return;
+    StopFocusWarmup();
+    if (activation_ready_ && !composing_ && !detached_target_ && TestContext(context_.Get()))
+      WarmFocusedSession();
   }
 
   void SetMode(bool ascii) {
@@ -864,18 +1111,21 @@ class TextService final : public ITfTextInputProcessorEx,
     std::array<int32_t, 6> args{ascii ? 1 : 0, feedback ? 1 : 0};
     if (feedback) AddModeCaret(args, 1);
     if (!SendInput(Command::SetAscii, args, state)) return;
+    if (feedback && state.ascii != ascii_) TrackModeTip(args, 1);
     if (state.ascii && !ascii_) ResetInput();
     UpdateMode(state.ascii);
   }
 
   void ResetInput(std::optional<TfEditCookie> cookie = {}) {
     ++generation_;
+    snapshot_.clear();
     shift_tap_.reset();
     composing_ = false;
     detached_target_ = nullptr;
-    pending_commit_.clear();
-    last_placement_.reset();
+    spelling_.clear();
     CancelComposition(cookie);
+    preedit_.clear();
+    last_placement_.reset();
     EndElements();
   }
 
@@ -910,64 +1160,131 @@ class TextService final : public ITfTextInputProcessorEx,
   }
 
   bool EnsureSession(bool wake_host = true, DWORD timeout_override = 0) {
-    if (token_) return true;
-    const bool wait_for_host = wake_host && GetTickCount64() >= retry_after_;
-    Request request;
-    const uint64_t window = reinterpret_cast<uintptr_t>(notify_);
-    request.args[0] = static_cast<int32_t>(window);
-    request.args[1] = static_cast<int32_t>(window >> 32);
+    if (token_ && !profile_pending_) return true;
     State state;
-    if (!transport_.Call(request, state, wait_for_host, nullptr, timeout_override) || !state.session) {
-      // Limit expensive waits without skipping a connection to a newly ready host.
-      if (wait_for_host) retry_after_ = GetTickCount64() + 400;
-      return false;
+    if (token_) {
+      // A retained session can disagree with the language bar. Reset the
+      // shared Rime mode before opening the key path, including after restart.
+      const auto result = Call(Command::SetAscii, {}, state, timeout_override);
+      if (result != CallResult::Success && result != CallResult::SessionRejected) return false;
+      if (result == CallResult::Success && (!state.handled || state.ascii)) return false;
     }
-    token_ = state.session;
-    retry_after_ = 0;
+    if (!token_) {
+      Request request;
+      const uint64_t window = reinterpret_cast<uintptr_t>(notify_);
+      request.args[0] = static_cast<int32_t>(window);
+      request.args[1] = static_cast<int32_t>(window >> 32);
+      if (!transport_.Call(request, state, wake_host, nullptr, timeout_override) || !state.session)
+        return false;
+      token_ = state.session;
+      if (profile_pending_ && state.ascii &&
+          (Call(Command::SetAscii, {}, state, timeout_override) != CallResult::Success ||
+           !state.handled || state.ascii)) return false;
+    }
+    profile_pending_ = false;
     UpdateMode(state.ascii);
     return true;
   }
 
   CallResult Call(Command command, std::array<int32_t, 6> args, State& state,
-                  DWORD timeout_override = 0) {
+                  DWORD timeout_override = 0, uint64_t request_id = 0) {
     if (!token_) return CallResult::Unavailable;
     Request request{kProtocolVersion, command, token_, args};
+    request.request_id = request_id ? request_id : next_request_id_++;
     bool dispatched = false;
-    const bool replied = transport_.Call(request, state, false, &dispatched, timeout_override);
+    const bool recover = command == Command::Key || command == Command::SetAscii;
+    const bool replied = transport_.Call(request, state, recover, &dispatched, timeout_override);
+    if (request.session != token_) return CallResult::Unavailable;
     if (replied && (state.session == token_ || command == Command::Close)) {
       if (!state.has_caret) last_placement_.reset();
       return CallResult::Success;
     }
     last_placement_.reset();
-    if (command != Command::Place) token_ = 0;
+    // Keep the session for an in-flight request. The host may have applied it
+    // even though the reply was lost, and the same request id must be retried.
+    if (command != Command::Place && replied && !state.session) token_ = 0;
     if (!dispatched) return CallResult::NotSent;
     return replied && !state.session ? CallResult::SessionRejected : CallResult::Unavailable;
   }
 
-  bool SendInput(Command command, std::array<int32_t, 6> args, State& state,
-                 std::optional<TfEditCookie> cookie = {}) {
-    if (!EnsureSession()) return false;
-    const auto result = Call(command, args, state);
-    if (result == CallResult::Success) return true;
-    ResetInput(cookie);
-    // Retry only if the key never left the client or the host rejected its session.
-    // Once a request is sent, a missing reply is not safe to replay.
-    return (result == CallResult::NotSent || result == CallResult::SessionRejected) && EnsureSession() &&
-        Call(command, args, state) == CallResult::Success;
+  // A missing reply is ambiguous. Retry only on the original session and
+  // never turn a subsequent rejection into permission to replay elsewhere.
+  CallResult SendOnce(Command command, const std::array<int32_t, 6>& args, State& state) {
+    const auto token = token_;
+    const auto generation = generation_;
+    const auto id = next_request_id_++;
+    const auto result = Call(command, args, state, 0, id);
+    if (result == CallResult::Success || result == CallResult::SessionRejected) return result;
+    if (!token || token != token_ || generation != generation_) return CallResult::Unavailable;
+    const auto retry = Call(command, args, state, 0, id);
+    if (result == CallResult::Unavailable && retry != CallResult::Success)
+      return CallResult::Unavailable;
+    return retry;
   }
 
-  void Send(Command command, std::array<int32_t, 6> args = {}) {
-    State ignored;
-    Call(command, args, ignored);
+  CallResult SendCandidate(Command command, int value, uint32_t revision, State& state) {
+    const std::array<int32_t, 6> args{value, static_cast<int32_t>(revision)};
+    // Only selection has host-side deduplication. Page and preference
+    // operations must not be applied twice.
+    return command == Command::Select ? SendOnce(command, args, state) : Call(command, args, state);
+  }
+
+  bool SendInput(Command command, std::array<int32_t, 6> args, State& state,
+                 std::optional<TfEditCookie> cookie = {}) {
+    auto generation = generation_;
+    if (!EnsureSession() || generation != generation_) return false;
+    const auto result = SendOnce(command, args, state);
+    if (generation != generation_) return false;
+    if (result == CallResult::Success) return true;
+    if (result == CallResult::SessionRejected) {
+      const bool restore = cookie && command == Command::Key && composing_ && HasDocumentAnchor() &&
+          (!spelling_.empty() || !snapshot_.empty());
+      if (!EnsureSession()) {
+        if (generation == generation_) ResetInput(cookie);
+        return false;
+      }
+      if (generation != generation_) return false;
+      // An idle session has no composition to tear down. Resetting it would
+      // invalidate the first key after a host restart. If recovery failed,
+      // allow only our own reset, never a reentrant edit or focus change.
+      if ((composing_ || HasDocumentAnchor()) && (!restore || !RestoreSpelling())) {
+        if (generation != generation_) return false;
+        if (restore) ResetSession(Command::Clear);
+        if (generation != generation_) return false;
+        ResetInput(cookie);
+        ++generation;
+      }
+      if (generation != generation_) return false;
+      const auto retry = SendOnce(command, args, state);
+      if (generation != generation_) return false;
+      if (retry == CallResult::Success) return true;
+    }
+    token_ = 0;
+    ResetInput(cookie);
+    return false;
+  }
+
+  void ResetSession(Command command) {
+    if (!token_) return;
+    State reply;
+    const auto result = Call(command, {}, reply);
+    // Never let a missed reset (or a legacy Blur that only hid the popup)
+    // carry a live spelling into the next document. Open replaces this session.
+    if (command == Command::Close || result != CallResult::Success || !reply.handled || reply.composing)
+      token_ = 0;
   }
 
   static LRESULT CALLBACK Notify(HWND window, UINT message, WPARAM word, LPARAM param) {
     if (message == WM_NCCREATE) {
       const auto* create = reinterpret_cast<const CREATESTRUCTW*>(param);
       SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
-    } else if (message == WM_TIMER && word == kFocusWarmupTimer) {
+    } else if (message == kFollowModeTip) {
       const auto service = reinterpret_cast<TextService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-      if (service) service->RetryFocusWarmup();
+      if (service && service->mode_read_pending_) service->FollowModeTip();
+      return 0;
+    } else if (message == kTransportReady) {
+      const auto service = reinterpret_cast<TextService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+      if (service) service->TransportReady(word);
       return 0;
     } else if (message == kCandidateAction) {
       const auto service = reinterpret_cast<TextService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
@@ -1002,18 +1319,30 @@ class TextService final : public ITfTextInputProcessorEx,
   std::optional<ShiftTap> shift_tap_;
   std::bitset<256> shortcut_keys_;
   std::optional<std::array<int32_t, 6>> last_placement_;
-  std::wstring pending_commit_;
   uint64_t token_ = 0;
-  ULONGLONG retry_after_ = 0;
-  ULONGLONG warmup_deadline_ = 0;
+  uint64_t next_request_id_ = 1;
+  HANDLE warmup_event_ = nullptr;
+  PTP_WAIT warmup_wait_ = nullptr;
+  WPARAM warmup_id_ = 0;
+  ReadyNotice warmup_notice_{};
   bool activation_ready_ = false;
+  bool profile_pending_ = false;
   HWND notify_ = nullptr;
+  ULONGLONG mode_follow_until_ = 0;
+  bool mode_read_pending_ = false;
+  std::optional<POINT> last_tip_;
+  InlinePanel panel_;
+  std::string spelling_;
+  std::wstring snapshot_;
+  uint64_t applied_revision_ = 0;
+  std::wstring preedit_;
   HWND detached_target_ = nullptr;
   TfClientId client_ = TF_CLIENTID_NULL;
   TfGuidAtom attribute_ = TF_INVALID_GUIDATOM;
   DWORD flags_ = 0;
   DWORD manager_cookie_ = kNoCookie;
   DWORD focus_cookie_ = kNoCookie;
+  DWORD profile_cookie_ = kNoCookie;
   DWORD edit_cookie_ = kNoCookie;
   DWORD layout_cookie_ = kNoCookie;
   DWORD conversion_cookie_ = kNoCookie;
@@ -1030,6 +1359,7 @@ class TextService final : public ITfTextInputProcessorEx,
   ComPtr<ITfKeystrokeMgr> keys_;
   ComPtr<ITfContext> context_;
   ComPtr<ITfComposition> composition_;
+  ComPtr<ITfRange> popup_selection_;
   ComPtr<ITfUIElementMgr> ui_manager_;
   ComPtr<CandidateElement> element_;
   ComPtr<ITfLangBarItemMgr> bar_manager_;
