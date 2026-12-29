@@ -169,11 +169,12 @@ function Resolve-HostPath {
     if (-not (Test-Path -LiteralPath $HostPath)) { Fail "找不到 HanLinHost：$HostPath" }
     return (Resolve-Path -LiteralPath $HostPath).Path
   }
+  $desktop = [Environment]::GetFolderPath('DesktopDirectory')
   $candidates = @(
-    (Join-Path $PSScriptRoot 'dist\HanLinHost.exe'),
-    (Join-Path $env:ProgramFiles 'HanLin\HanLinHost.exe'),
-    (Join-Path $env:USERPROFILE 'Desktop\HanLin-IME\HanLinHost.exe'),
-    'D:\桌面\HanLin-IME\HanLinHost.exe'
+    Join-Path $PSScriptRoot 'dist\HanLinHost.exe'
+    Join-Path $env:ProgramFiles 'HanLin\HanLinHost.exe'
+    if ($desktop) { Join-Path $desktop 'HanLin-IME\HanLinHost.exe' }
+    Join-Path $env:USERPROFILE 'Desktop\HanLin-IME\HanLinHost.exe'
   )
   foreach ($item in $candidates) {
     if ($item -and (Test-Path -LiteralPath $item)) { return (Resolve-Path -LiteralPath $item).Path }
