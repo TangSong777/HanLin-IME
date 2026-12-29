@@ -4,13 +4,13 @@
 
 寒淋输入法是 Windows 10 / 11 x64 上的本地全拼输入法。以万象拼音 Base 18.2.3 为方案和词库基础，使用 librime 1.17.0 处理拼写、候选和学词，窗体、托盘菜单、设置和词库管理由寒淋提供。安装后可离线打字，换机时可选用自建云同步。
 
-**[下载 2.3.0 安装包](https://github.com/TangSong777/HanLin-IME/releases/download/2.3.0/HanLin-Setup-2.3.0.exe)** · [所有版本与校验文件](https://github.com/TangSong777/HanLin-IME/releases) · [更新日志](CHANGELOG.md)
+**[下载 2.3.1 安装包](https://github.com/TangSong777/HanLin-IME/releases/download/2.3.1/HanLin-Setup-2.3.1.exe)** · [所有版本与校验文件](https://github.com/TangSong777/HanLin-IME/releases) · [更新日志](CHANGELOG.md)
 
 ## 安装和升级
 
 ### 第一次安装
 
-1. 从 Release 下载 `HanLin-Setup-2.3.0.exe`，运行后确认 Windows 的管理员提示。
+1. 从 Release 下载 `HanLin-Setup-2.3.1.exe`，运行后确认 Windows 的管理员提示。
 2. 安装完成后按 `Win+空格`，选择「寒淋输入法」。
 3. 在记事本输入 `nihaowoshi`。拼音栏显示 `ni'hao'wo'shi`，按空格提交首选。在有文本输入框的地方短按 `Shift` 可在寒淋的中文和英文模式间切换；桌面、按钮、列表等没有输入框的位置短按 `Shift` 不会切换，按键照常交给系统。
 
@@ -19,12 +19,12 @@
 安装包的校验值见同一个 Release 中的 `SHA256SUMS.txt`。在下载目录运行以下命令，将输出与文件中的 SHA-256 比对。
 
 ```powershell
-Get-FileHash .\HanLin-Setup-2.3.0.exe -Algorithm SHA256
+Get-FileHash .\HanLin-Setup-2.3.1.exe -Algorithm SHA256
 ```
 
 ### 覆盖升级
 
-直接运行 2.3.0 安装包覆盖原程序。新版后台兼容旧前端，但新版前端需要新版后台；若自行配置了后台启动路径，请同步更新。安装器给新版 TSF 组件使用独立文件名，已打开的应用可以继续持有原组件。如果某个应用还在用旧版输入法，重开该应用即可。用户目录可从托盘菜单的「打开数据文件夹」查看，默认是 `%APPDATA%\HanLin`。
+直接运行 2.3.1 安装包覆盖原程序。新版后台兼容旧前端，但新版前端需要新版后台；若自行配置了后台启动路径，请同步更新。安装器给新版 TSF 组件使用独立文件名，已打开的应用可以继续持有原组件。如果某个应用还在用旧版输入法，重开该应用即可。用户目录可从托盘菜单的「打开数据文件夹」查看，默认是 `%APPDATA%\HanLin`。
 
 | 原有内容 | 升级后 |
 | --- | --- |
@@ -88,7 +88,7 @@ Get-FileHash .\HanLin-Setup-2.3.0.exe -Algorithm SHA256
 
 构建需要 PowerShell 7、Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、CMake、Ninja、Boost 1.82 和 .NET Framework 4.8 构建环境。制作安装包需要 Inno Setup 6.6 或更新版本。
 
-当前 `snapshot` 已更新词典查询、纠错和 Lua 回收逻辑。请从当前 [librime 源码](reference/librime-reference) 及 Lua、Octagram、Predict 插件构建 x64 引擎，使用 Release 配置并启用 `BUILD_STATIC=ON`、`BUILD_MERGED_PLUGINS=ON` 和 `ENABLE_LOGGING=OFF`。2.3.0 发行引擎的源码指纹仅适用于对应的旧源码。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
+请从当前 [librime 源码](reference/librime-reference) 及 Lua、Octagram、Predict 插件构建 x64 引擎，使用 Release 配置并启用 `BUILD_STATIC=ON`、`BUILD_MERGED_PLUGINS=ON` 和 `ENABLE_LOGGING=OFF`。发行引擎的源码指纹和构建选项见 [引擎清单](src/build-support/release-engine.json)。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
 
 将引擎和来源清单放在 `.local-build-inputs/rime.dll` 和 `.local-build-inputs/rime.dll.json`，或通过 `-EngineDll` 指定 DLL 路径。清单按 `src/build-support/release-engine.json` 的格式记录来源、版本、工具链、依赖、功能、选项及 SHA-256。加载 `src/build-support/HanLinBuild.ps1`，对实际编译的 librime 源码根目录运行 `Get-HanLinEngineSourceFingerprint` 和 `Get-HanLinPluginFingerprints`，记录核心和三个插件的指纹。构建时优先读取 DLL 旁的清单，缺少时才读取发行记录。打包时再次核验构建记录和引擎。
 

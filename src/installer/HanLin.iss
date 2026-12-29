@@ -2,7 +2,7 @@
 #define HanLinAppIcon "..\HanLin\icons\hanlin.ico"
 #define MyAppName "寒淋输入法"
 #ifndef MyAppVersion
-#define MyAppVersion "2.3.0"
+#define MyAppVersion "2.3.1"
 #endif
 #define MyAppVersionQuad MyAppVersion + ".0"
 #define MyAppPublisher "TangSong777"
