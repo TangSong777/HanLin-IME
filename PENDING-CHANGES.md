@@ -11,3 +11,9 @@
 - **文件**  src/build-hanlin.ps1、src/build-support/HanLinBuild.ps1、release-engine.json、src/installer/build-installer.ps1、src/deploy-tsf.ps1、README.md、src/INSTALL.md。
 - **验证**  双架构编译、公开词库编译和安装包解包 102 项一致。旧引擎、错误插件记录和错误安装器摘要均被拒绝。隔离前端每架构重学 7 项、常规 38 项、连续 600 键及 10,002 键通过。
 - **影响**  自行构建的引擎需提供来源清单。已安装的输入法可继续使用已验收的发行载荷。
+
+## 2026-12-29 — 保留既有发行记录
+- **类型与内容**  流程调整。只暂存本次文件，从锁定提交构建验收，区分本机回退和创建新发行版本的权限。
+- **文件**  .dsh/skills/github-release-discipline/SKILL.md。
+- **验证**  对照发布基线和远端标签复核，检查旧的删标签、强推及覆盖资产命令已移除。
+- **影响**  维护流程生效，应用无需重新安装。

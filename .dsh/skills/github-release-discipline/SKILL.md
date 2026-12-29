@@ -26,13 +26,14 @@ snapshot ──► master ──► tag + Release
 |---|---|
 | 提交 + 推送 `snapshot` | ✅ **允许并默认执行**（每完成一件事一次提交） |
 | 改动 `master` | ❌ 仅在「更新版本」时 |
-| 改版本号 / 打 tag / 发 Release / 重建安装包 | ❌ 仅在「更新版本」时 |
+| 改版本号 / 创建新标签 / 发布新 Release | ❌ 仅在明确发版时 |
+| 移动已发标签、替换正式资产、强推稳定分支 | 禁止 |
 
 - 日常改动（加词、修 bug、改文档、调参数）：**改本地 → 部署验证 → 记账 → 提交推送 snapshot**。
 - 当前稳定版本以 GitHub Releases 的 Latest 为准。
 - 用户只是提了个修改建议时，改完、验证完、记账、提交 snapshot、报告即可 —— **不要动 master，不要 bump 版本**。
 
-只有这几类指令才动 master / 版本 / Release：「更新版本」「发版」「回滚」。
+仅在用户明确要求正式发布时更新 master、版本和 Release。本机回退只使用已核验的本机部署快照。
 
 判断口诀：**内容改动 ≠ 版本改动**。内容改动提交到 snapshot，但不动 master。
 
@@ -70,10 +71,10 @@ snapshot ──► master ──► tag + Release
 2. **写日志**：按下面的模板补进 `CHANGELOG.md`，逐条核对账本条目都进了发布说明。
 3. **改版本号**：`src/installer/HanLin.iss` 中的 `MyAppVersion` 是版本来源。宿主、TSF、安装器和四段式文件版本均从这里取得版本号。
 4. **清空账本**：把 `PENDING-CHANGES.md` 复原成只有标题与使用说明，并更新「当前稳定版本」。
-5. **提交并推送 snapshot**：`git add -A` + commit（消息写「发布 x.y.z」）+ `git push`。
+5. **提交并推送 snapshot**：检查差异、未跟踪文件和隐私，按具体文件暂存 + commit（消息写「发布 x.y.z」）+ `git push`。
    **此时还不能打 tag** —— 先证明这个提交能打出包。
-6. **打包**：先用 `src/build-hanlin.ps1 -EngineDll <引擎> -OutputRoot <独立构建目录>`，再用 `src/installer/build-installer.ps1 -BuildRoot <独立构建目录> -OutputDir <独立发布目录>`。核对 EXE 版本资源与载荷哈希。
-7. **合并 master**：`git checkout master` + `git merge --ff-only snapshot` + `git push`。
+6. **打包**：从锁定提交的干净归档构建，核验引擎清单和公开配置。先用 `src/build-hanlin.ps1 -EngineDll <引擎> -OutputRoot <独立构建目录>`，再用 `src/installer/build-installer.ps1 -BuildRoot <独立构建目录> -OutputDir <独立发布目录>`。核对 EXE 版本资源与载荷哈希。
+7. **合并 master**：复核验收提交与远端 snapshot 一致，再执行`git checkout master` + `git merge --ff-only snapshot` + `git push`。
    合并失败说明 master 被污染，先停下来查原因，**不要**改用普通 merge 掩盖。
 8. **核对两分支一致**：`git rev-parse master` 必须等于 `git rev-parse snapshot`。
 9. **打标签**：在 `master` 上 `git tag -a <版本> -m "HanLin-IME <版本>"` + `git push origin <版本>`。
@@ -134,105 +135,8 @@ bump 版本与打包验证都在合并之前。若打包失败，snapshot 上最
 | Latest | `gh release list` | 新版本标 `Latest` |
 | README/词表 | `docs/CUSTOM-WORDS.md` 重生成 | 与词条文件一致 |
 
-## 回滚一个版本
+## 回退与修正
 
-1. `gh release delete <版本> --repo TangSong777/HanLin-IME --yes --cleanup-tag`
-2. `git tag -d <版本>`
-3. 版本号改回上一版（两处）
-4. 用**当前内容**重建上一版安装包
-5. `gh release upload <上一版> <exe> SHA256SUMS.txt --clobber`
-6. `CHANGELOG.md`：删除被回滚版本的段落，把有效内容并入上一版
-7. `README.md`：版本表与下载文件名改回
-8. 提交推送到 `snapshot`，再 `git checkout master` + `git merge --ff-only snapshot` + `git push --force-with-lease`
-   （回滚会让 master 后退，必须用 force；先确认远端 master 就是被回滚的那个提交）
-9. 在回复里提示：**上一版资产哈希已变**，已下载的人会对不上
-
-## 项目坐标（按项目替换）
-
-| 项 | 值 |
-|---|---|
-| 仓库 | `TangSong777/HanLin-IME` |
-| 工作分支 | `snapshot`（默认工作分支，日常提交推送） |
-| 稳定分支 | `master`（只做 fast-forward 合并，默认分支） |
-| 本机源码工作区 | `D:\桌面\HanLin-src\HanLin-IME` |
-| 随包方案与词库 | `rime-config/` |
-| 安装器 | `src\installer\HanLin.iss` + `build-installer.ps1` |
-| 产物 | `src\installer\output\HanLin-Setup-<版本>.exe` |
-| 词表文档 | `docs/CUSTOM-WORDS.md`（脚本生成） |
-| 版本日志 | `CHANGELOG.md` |
-| 二进制 | `src\output\HanLinHost.exe`、`weaselx64.dll`、`x86\weasel.dll` |
-
-### 如何适配新项目
-
-把上表换成目标项目的坐标即可，流程本身不变。需要确认的项：
-
-1. **仓库**：`<owner>/<repo>`
-2. **本地仓库路径**：`git rev-parse --show-toplevel`
-3. **稳定分支名**：`master` 或 `main`（本项目用 `master`，HanLin-ToDo 用 `main`）
-4. **版本号来源**：安装器脚本（`.iss` / `build-installer.ps1` / `package.json` / `Cargo.toml` / `.csproj`）—— 必须只有一处权威来源
-5. **产物名**：`<项目>-Setup-<版本>.exe` 或 `<项目>-<版本>.zip`
-6. **打包命令**：`build-installer.ps1` / `npm run build` / `cargo build --release` / `dotnet publish`
-7. **账本文件**：`PENDING-CHANGES.md`（没有就新建）
-8. **版本日志**：`CHANGELOG.md`（没有就新建）
-
-**HanLin-ToDo 的坐标**（示例）：
-
-| 项 | 值 |
-|---|---|
-| 仓库 | `TangSong777/HanLin-ToDo` |
-| 本地仓库 | `D:\桌面\HanLin-src\HanLin-ToDo` |
-| 工作分支 | `snapshot` |
-| 稳定分支 | `main`（不是 `master`） |
-| 版本号来源 | `src/HanLin.ToDo/HanLin.ToDo.csproj` 的 `<Version>`（当前没有，需加） |
-| 产物 | `HanLin-ToDo-<版本>.zip`（`dotnet publish` 输出） |
-| 打包命令 | `dotnet publish -c Release -r win-x64 --self-contained` |
-| 账本 | `PENDING-CHANGES.md`（需新建） |
-| 版本日志 | `CHANGELOG.md`（需新建） |
-
-常用命令：
-
-```powershell
-# 打包（会从实时 RimeUser 重新暂存 payload）
-pwsh -File D:\Rime\src\installer\build-installer.ps1
-
-# 发布
-gh release create <版本> <exe> SHA256SUMS.txt --repo TangSong777/HanLin-IME `
-    --title "HanLin-IME <版本>" --notes-file <notes.md> --latest
-
-# 替换资产
-gh release upload <版本> <exe> SHA256SUMS.txt --repo TangSong777/HanLin-IME --clobber
-
-# 例行的 snapshot 提交
-git add -A && git commit -m "<一句话>" && git push
-
-# 发版时合并（只允许快进）
-git checkout master && git merge --ff-only snapshot && git push
-git checkout snapshot
-```
-
-## 已知坑（都踩过）
-
-1. **`gh release edit --tag` 会压平历史**：它把新标签指向默认分支 HEAD，多个历史版本会指向同一提交。
-   正确做法是用原始 SHA 修正：`git tag -f <新标签> <原SHA>` + `git push origin refs/tags/<新标签> --force`。
-   重命名后必须核对 `git ls-remote --tags` 的 SHA 各不相同。
-2. **`gh` 需要仓库上下文**：不在仓库目录时必须带 `--repo TangSong777/HanLin-IME`。
-3. **不要「按行切分再重组」改 README**：文件混用 CRLF/LF，会整段吞掉内容。
-   用精确的字符串替换或编辑工具。
-4. **`.NET` 相对路径按进程 CWD 解析**：`[IO.File]` 一律用绝对路径。
-5. **PowerShell here-string 里的反引号/长中文串**易被转义或编码破坏；长文本用文件写入，别塞进 `-Command`。
-6. **`.cmd` 必须纯 ASCII + CRLF**；含中文的 `.ps1` 需要 UTF-8 BOM。
-7. **打包前核对 `dist` 与已部署二进制哈希**：不一致会产出与线上不同的包。
-8. **payload 不提交**（`.gitignore`），每次打包现场从 `D:\RimeUser` 暂存；确认不含 `userdb` / `sync` / `installation.yaml`。
-9. **不要用普通 merge 合并 master**：必须是 `--ff-only`。普通 merge 会产生合并提交，
-   master 从此与 snapshot 分叉，「内容永远等于某个 snapshot 提交」的保证就没了。
-10. **发版后记得切回 snapshot**：留在 master 上继续改，下次提交就会污染稳定分支。
-
-## 交付前的自检问句
-
-- 当前分支是 `snapshot` 吗？（不是就先切回来）
-- 用户这次说「改内容」还是「更新版本」？
-- 这次改动是否已经追加到 `PENDING-CHANGES.md`？
-- 如果只是改内容：我有没有误碰 master、误 bump 版本、误打 tag？
-- 如果是发版：账本是否**从头到尾**读过？每条都进发布说明了吗？
-- 合并用的是 `--ff-only` 吗？master 与 snapshot 的 SHA 一致吗？
-- 标签、资产哈希、Latest 三项都核过了吗？
+- 本机回退使用核验过的完整部署快照，同时考虑已升级的前后端协议与资料兼容性。
+- 公开内容修正以新的 snapshot 提交记录原因和验证，得到发版指令后用新版本发布。保留已有标签、发行资产、日志及其校验值。遇到分叉保留现场，禁止强推和移动已发布标签。
+- 发布前核对隐私、第三方许可、升级和回退，公开词表只从 rime-config 生成。安装包验收覆盖引擎、前后端、纠错索引和双架构注册。发布后回下载每个文件，复核 Latest、标签解引用、CI 和工作区，再回到 snapshot。
