@@ -49,15 +49,25 @@ local function filter(input, env)
         return
     end
 
-    -- A later word can advance at most max_boost places. Equal ranks keep
-    -- input order. A pending pin only blocks its own slot and the ones after it.
-    local max_boost, fixed = 0, {}
+    -- Only an unseen word can still jump ahead. Keep this state local to the
+    -- stream: several input sessions can be reading the same profile index.
+    local boosts, fixed, ranked = {}, {}, false
     for _, rule in pairs(rules) do
         if not rule.reset then
-            max_boost = math.max(max_boost, rule.weight)
+            if rule.weight > 0 then boosts[#boosts + 1] = rule end
+            if rule.weight ~= 0 then ranked = true end
             if rule.pin >= 1 and rule.pin <= 9 then fixed[rule.pin] = false end
         end
     end
+    if not ranked and not next(fixed) then
+        for candidate in input:iter() do
+            local rule = rules[candidate.text]
+            if not rule or not rule.reset then yield(candidate) end
+        end
+        return
+    end
+    table.sort(boosts, function(a, b) return a.weight < b.weight end)
+    local matched, max_boost = {}, boosts[#boosts] and boosts[#boosts].weight or 0
     local pending, order, slot = {}, 0, 1
     local function emit(final)
         while #pending > 0 or next(fixed) do
@@ -81,7 +91,16 @@ local function filter(input, env)
     for candidate in input:iter() do
         order = order + 1
         local rule = rules[candidate.text]
-        if not rule or not rule.reset then
+        -- The upstream uniquifier only sees words already sent to the menu.
+        -- A boosted word may still be buffered while another reading arrives.
+        if not rule or (not rule.reset and not matched[rule]) then
+            if rule and rule.weight > 0 then
+                matched[rule] = true
+                while #boosts > 0 and matched[boosts[#boosts]] do
+                    boosts[#boosts] = nil
+                end
+                max_boost = boosts[#boosts] and boosts[#boosts].weight or 0
+            end
             if order > 256 then
                 yield(candidate)
             elseif rule and fixed[rule.pin] == false then

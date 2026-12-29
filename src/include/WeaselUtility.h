@@ -312,8 +312,9 @@ inline std::string current_time() {
   return oss.str();
 }
 
-#define DEBUG                                                       \
-  (DebugStream() << "[" << current_time() << " " << __FILE__ << ":" \
+// Use the calling function so diagnostics don't embed the build machine's path.
+#define DEBUG                                                           \
+  (DebugStream() << "[" << current_time() << " " << __FUNCTION__ << ":" \
                  << __LINE__ << "] ")
 
 using wstring = std::wstring;
@@ -338,11 +339,11 @@ struct ComException {
   ComException(HRESULT const value) : result(value) {}
 };
 
-#define HR(result) HR_Impl(result, __FILE__, __LINE__)
+#define HR(result) HR_Impl(result, __FUNCTION__, __LINE__)
 
-inline void HR_Impl(HRESULT const result, const char* file, int line) {
+inline void HR_Impl(HRESULT const result, const char* function, int line) {
   if (S_OK != result) {
-    DebugStream() << "[" << current_time() << " " << file << ":" << line << "] "
+    DebugStream() << "[" << current_time() << " " << function << ":" << line << "] "
                   << HRESULTToString(result);
     throw ComException(result);
   }
