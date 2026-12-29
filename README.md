@@ -88,14 +88,17 @@ Get-FileHash .\HanLin-Setup-2.3.0.exe -Algorithm SHA256
 
 构建需要 PowerShell 7、Visual Studio 2022 的 C++ 桌面开发工具、Windows SDK、CMake、Ninja、Boost 1.82 和 .NET Framework 4.8 构建环境。制作安装包需要 Inno Setup 6.6 或更新版本。
 
-请从寒淋 2.3.0 安装目录取得支持整句纠错索引的 `rime.dll`（不能使用 2.2.0 的引擎），通过 `-EngineDll` 传给构建脚本。也可以从仓库中的 [librime 源码](reference/librime-reference) 及所需插件构建对应的 x64 引擎。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
+当前 `snapshot` 已更新词典查询、纠错和 Lua 回收逻辑。请从当前 [librime 源码](reference/librime-reference) 及 Lua、Octagram、Predict 插件构建 x64 引擎，使用 Release 配置并启用 `BUILD_STATIC=ON`、`BUILD_MERGED_PLUGINS=ON` 和 `ENABLE_LOGGING=OFF`。2.3.0 发行引擎的源码指纹仅适用于对应的旧源码。干净构建可用 `-EngineIncludeDir` 指定包含 `X11/keysym.h` 的 librime 依赖头文件目录。`WEASEL_BOOST_ROOT` 可指定本机 Boost 目录。
+
+将引擎和来源清单放在 `.local-build-inputs/rime.dll` 和 `.local-build-inputs/rime.dll.json`，或通过 `-EngineDll` 指定 DLL 路径。清单按 `src/build-support/release-engine.json` 的格式记录来源、版本、工具链、依赖、功能、选项及 SHA-256。加载 `src/build-support/HanLinBuild.ps1`，对实际编译的 librime 源码根目录运行 `Get-HanLinEngineSourceFingerprint` 和 `Get-HanLinPluginFingerprints`，记录核心和三个插件的指纹。构建时优先读取 DLL 旁的清单，缺少时才读取发行记录。打包时再次核验构建记录和引擎。
 
 ```powershell
-pwsh -NoProfile -File .\src\build-hanlin.ps1 -EngineDll 'C:\Program Files\HanLin\rime.dll' -BuildRegression
-pwsh -NoProfile -File .\src\installer\build-installer.ps1
+$stage = Join-Path ([IO.Path]::GetTempPath()) ("HanLin-IME-" + [guid]::NewGuid())
+.\src\build-hanlin.ps1 -OutputRoot "$stage\build" -BuildRegression
+.\src\installer\build-installer.ps1 -BuildRoot "$stage\build" -OutputDir "$stage\package"
 ```
 
-默认引擎位置为 .local-build-inputs/rime.dll。构建和打包都要校验 src/build-support/release-engine.json 中的发行引擎记录。自行重建引擎时，在 DLL 旁提供 rime.dll.json，按该格式记录来源、版本、工具链、依赖、功能、选项及 SHA-256。对实际编译使用的 librime 源码根目录运行 HanLinBuild.ps1 中的 Get-HanLinEngineSourceFingerprint 和 Get-HanLinPluginFingerprints，记录核心和三个插件的指纹。使用预编译发行引擎时会复核仓库核心源码及本地已有的插件源码。保留整句纠错、反馈、重学与插件测试记录。历史 Weasel 工具和 src/INSTALL.md 仅用于上游参考。
+使用独立资料目录和隔离的服务端点进行回归，保留整句纠错、反馈、重学与插件测试记录。历史 Weasel 工具和 src/INSTALL.md 仅用于上游参考。
 
 默认从 `rime-config` 预编译公开词库，产物写入 `src\installer\output`。版本号统一从 `src\installer\HanLin.iss` 读取。开发提交进入 `snapshot`，发布时将通过验收的提交快进到 `master`，再推送版本标签与 Release。
 

@@ -21,11 +21,11 @@ const int kTableFormatLowestCompatible = 4.0;
 const char kTableFormatPrefix[] = "Rime::Table/";
 const size_t kTableFormatPrefixLen = sizeof(kTableFormatPrefix) - 1;
 
-TableAccessor::TableAccessor(const Code& index_code,
+TableAccessor::TableAccessor(Code index_code,
                              const List<table::Entry>* list,
                              double credibility,
                              double quality_len)
-    : index_code_(index_code),
+    : index_code_(std::move(index_code)),
       entries_(list->at.get()),
       size_(list->size),
       credibility_(credibility),
@@ -41,11 +41,11 @@ TableAccessor::TableAccessor(const Code& index_code,
       credibility_(credibility),
       quality_len_(quality_len) {}
 
-TableAccessor::TableAccessor(const Code& index_code,
+TableAccessor::TableAccessor(Code index_code,
                              const table::TailIndex* code_map,
                              double credibility,
                              double quality_len)
-    : index_code_(index_code),
+    : index_code_(std::move(index_code)),
       long_entries_(code_map->at),
       size_(code_map->size),
       credibility_(credibility),
@@ -106,11 +106,10 @@ bool TableQuery::Advance(SyllableId syllable_id,
   if (!Walk(syllable_id)) {
     return false;
   }
+  index_code_[level_] = syllable_id;
+  path_[level_ + 1] = {credibility_sum() + credibility,
+                       quality_len_sum() + quality_len, last_pos};
   ++level_;
-  index_code_.push_back(syllable_id);
-  credibility_.push_back(credibility_sum() + credibility);
-  quality_len_.push_back(quality_len_sum() + quality_len);
-  last_pos_.push_back(last_pos);
   return true;
 }
 
@@ -118,21 +117,11 @@ bool TableQuery::Backdate() {
   if (level_ == 0)
     return false;
   --level_;
-  if (index_code_.size() > level_) {
-    index_code_.pop_back();
-    credibility_.pop_back();
-    quality_len_.pop_back();
-    last_pos_.pop_back();
-  }
   return true;
 }
 
 void TableQuery::Reset() {
   level_ = 0;
-  index_code_.clear();
-  credibility_.clear();
-  quality_len_.clear();
-  last_pos_.clear();
 }
 
 inline static bool node_less(const table::TrunkIndexNode& a,
@@ -182,8 +171,11 @@ bool TableQuery::Walk(SyllableId syllable_id) {
   return true;
 }
 
-inline static Code add_syllable(Code code, SyllableId syllable_id) {
-  code.push_back(syllable_id);
+Code TableQuery::IndexCode(SyllableId syllable_id) const {
+  Code code;
+  code.reserve(Code::kIndexCodeMaxLength);
+  code.assign(index_code_.begin(), index_code_.begin() + level_);
+  if (level_ < Code::kIndexCodeMaxLength) code.push_back(syllable_id);
   return code;
 }
 
@@ -197,7 +189,8 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
         syllable_id >= static_cast<SyllableId>(lv1_index_->size))
       return TableAccessor();
     auto node = &lv1_index_->at[syllable_id];
-    return TableAccessor(add_syllable(index_code_, syllable_id), &node->entries,
+    if (!node->entries.size) return {};
+    return TableAccessor(IndexCode(syllable_id), &node->entries,
                          credibility, quality_len);
   } else if (level_ == 1 || level_ == 2) {
     auto index = (level_ == 1) ? lv2_index_ : lv3_index_;
@@ -206,12 +199,13 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
     auto node = find_node(index->begin(), index->end(), syllable_id);
     if (node == index->end())
       return TableAccessor();
-    return TableAccessor(add_syllable(index_code_, syllable_id), &node->entries,
+    if (!node->entries.size) return {};
+    return TableAccessor(IndexCode(syllable_id), &node->entries,
                          credibility, quality_len);
   } else if (level_ == 3) {
     if (!lv4_index_)
       return TableAccessor();
-    return TableAccessor(index_code_, lv4_index_, credibility, quality_len);
+    return TableAccessor(IndexCode(syllable_id), lv4_index_, credibility, quality_len);
   }
   return TableAccessor();
 }
@@ -575,8 +569,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
     return false;
   result->clear();
   std::queue<pair<size_t, TableQuery>> q;
-  TableQuery initial_state(index_);
-  q.push({start_pos, initial_state});
+  q.emplace(start_pos, index_);
   while (!q.empty()) {
     size_t current_pos = q.front().first;
     TableQuery query(q.front().second);
@@ -588,7 +581,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
     if (query.level() == Code::kIndexCodeMaxLength) {
       TableAccessor accessor(query.Access(-1));
       if (!accessor.exhausted()) {
-        (*result)[current_pos].push_back(accessor);
+        (*result)[current_pos].push_back(std::move(accessor));
       }
       continue;
     }
@@ -615,12 +608,12 @@ bool Table::Query(const SyllableGraph& syll_graph,
         TableAccessor accessor =
             query.Access(syll_id, next_credibility, delta_quality_len);
         if (!accessor.exhausted()) {
-          (*result)[end_pos].push_back(accessor);
+          (*result)[end_pos].push_back(std::move(accessor));
         }
         if (end_pos < syll_graph.interpreted_length &&
             query.Advance(syll_id, next_credibility, delta_quality_len,
                           current_pos)) {
-          q.push({end_pos, query});
+          q.emplace(end_pos, query);
           query.Backdate();
         }
       }

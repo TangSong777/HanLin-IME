@@ -1,73 +1,107 @@
--- Local candidate preferences. Only materialize a bounded prefix when a code has rules.
-local function filter(input, env)
-    local code = env.engine.context.input
-    if code == "" then
-        for candidate in input:iter() do yield(candidate) end
-        return
+-- One index per profile, shared by the Lua filters in all input sessions.
+-- Older hosts and the offline preview omit the revision and read on demand.
+local cached
+local function load_rules(path, revision)
+    local previous = cached and cached.path == path and cached
+    if previous and revision ~= "" and revision == previous.revision then
+        return previous
     end
-    local file = io.open(env.path, "r")
-    local rules, waiting = {}, {}
-    if file then
+    local index = {path = path, revision = revision, codes = {}, waiting = ""}
+    if revision ~= "missing" then
+        local file = io.open(path, "r")
+        if not file then
+            if revision ~= "" and previous then return previous end
+            return index
+        end
+        local waiting = {}
         for line in file:lines() do
-            local key, text, weight, pin, mode = line:match("^([^\t]+)\t([^\t]+)\t(%-?%d+)\t(%d+)\t?([^\r\n]*)$")
-            -- Older menus used -1000 as a permanent exclusion. Treat those
-            -- rows as eligible for learning too, including through other codes.
-            local reset = weight == "-1000" or mode == "relearn"
-            if reset then waiting[#waiting + 1] = text end
-            if key == code then
+            local code, text, weight, pin, mode = line:match("^([^\t]+)\t([^\t]+)\t(%-?%d+)\t(%d+)\t?([^\r\n]*)$")
+            if code then
+                -- Older releases represented a reset with weight -1000.
+                local reset = weight == "-1000" or mode == "relearn"
+                if reset then waiting[#waiting + 1] = text end
+                local rules = index.codes[code] or {}
                 rules[text] = {weight = tonumber(weight), pin = tonumber(pin), reset = reset}
+                index.codes[code] = rules
             end
         end
         file:close()
+        if #waiting > 0 then index.waiting = "\t" .. table.concat(waiting, "\t") .. "\t" end
     end
-    local words = #waiting > 0 and ("\t" .. table.concat(waiting, "\t") .. "\t") or ""
-    if words ~= env.waiting then
-        env.engine.context:set_property("hanlin_waiting", words)
-        env.waiting = words
+    cached = index
+    return index
+end
+
+local function filter(input, env)
+    local context = env.engine.context
+    local code = context.input
+    local rules
+    if code ~= "" then
+        local index = load_rules(env.path, context:get_property("hanlin_rules_revision") or "")
+        if index.waiting ~= env.waiting then
+            context:set_property("hanlin_waiting", index.waiting)
+            env.waiting = index.waiting
+        end
+        rules = index.codes[code]
     end
-    if next(rules) == nil then
+    if not rules then
         for candidate in input:iter() do yield(candidate) end
         return
     end
 
-    local prefix, fixed, order = {}, {}, 0
-    local function flush()
-        table.sort(prefix, function(a, b)
-            return a.rank < b.rank or (a.rank == b.rank and a.order < b.order)
-        end)
-        local index, slot = 1, 1
-        while index <= #prefix or next(fixed) do
-            local item = fixed[slot]
-            if item then
-                yield(item)
-                fixed[slot] = nil
-            elseif index <= #prefix then
-                yield(prefix[index].candidate)
-                index = index + 1
+    -- A later word can advance at most max_boost places. Equal ranks keep
+    -- input order. A pending pin only blocks its own slot and the ones after it.
+    local max_boost, fixed = 0, {}
+    for _, rule in pairs(rules) do
+        if not rule.reset then
+            max_boost = math.max(max_boost, rule.weight)
+            if rule.pin >= 1 and rule.pin <= 9 then fixed[rule.pin] = false end
+        end
+    end
+    local pending, order, slot = {}, 0, 1
+    local function emit(final)
+        while #pending > 0 or next(fixed) do
+            local pin = fixed[slot]
+            if pin then
+                yield(pin)
+            elseif pin == false and not final then
+                return
+            elseif #pending > 0 then
+                local item = pending[1]
+                if not final and item.rank > order + 1 - max_boost then return end
+                yield(item.candidate)
+                table.remove(pending, 1)
+            elseif not final then
+                return
             end
+            fixed[slot] = nil
             slot = slot + 1
         end
     end
     for candidate in input:iter() do
         order = order + 1
-        if order == 257 then flush() end
         local rule = rules[candidate.text]
         if not rule or not rule.reset then
             if order > 256 then
                 yield(candidate)
-            elseif rule and rule.pin > 0 and rule.pin <= 9 and not fixed[rule.pin] then
+            elseif rule and fixed[rule.pin] == false then
                 fixed[rule.pin] = candidate
             else
-                prefix[#prefix + 1] = {candidate = candidate, order = order, rank = order - (rule and rule.weight or 0)}
+                local rank = order - (rule and rule.weight or 0)
+                local at = #pending + 1
+                while at > 1 and pending[at - 1].rank > rank do at = at - 1 end
+                table.insert(pending, at, {candidate = candidate, rank = rank})
             end
         end
+        if order <= 256 then emit(order == 256) end
     end
-    if order <= 256 then flush() end
+    if order < 256 then emit(true) end
 end
 
 return {
     P = function(key, env)
         if key.keycode ~= 0xffe0 or not key:ctrl() then return 2 end
+        cached = nil
         env.engine.context:refresh_non_confirmed_composition()
         return 1
     end,

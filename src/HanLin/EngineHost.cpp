@@ -290,6 +290,68 @@ struct Session {
   InputHistory history;
   std::string pending_snapshot;
   bool fresh = true;
+  std::string rules_revision;
+};
+
+// All sessions read one atomically replaced preferences file. Watch its
+// directory (not the old file handle) and ignore unrelated profile writes.
+class CandidateRulesRevision {
+ public:
+  ~CandidateRulesRevision() {
+    if (changes_ != INVALID_HANDLE_VALUE) FindCloseChangeNotification(changes_);
+  }
+
+  void Watch(const fs::path& profile) {
+    path_ = profile / L"hanlin_candidate_rules.tsv";
+    changes_ = FindFirstChangeNotificationW(profile.c_str(), FALSE,
+        FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE |
+        FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_ATTRIBUTES);
+    Refresh();
+  }
+
+  void Publish(RimeApi* api, Session& session) {
+    if (changes_ == INVALID_HANDLE_VALUE || revision_.empty()) {
+      Refresh();
+    } else if (WaitForSingleObject(changes_, 0) != WAIT_TIMEOUT) {
+      // Rearm before reading attributes so a concurrent replacement is seen.
+      if (!FindNextChangeNotification(changes_)) {
+        FindCloseChangeNotification(changes_);
+        changes_ = INVALID_HANDLE_VALUE;
+      }
+      Refresh();
+    }
+    if (revision_ != session.rules_revision) {
+      api->set_property(session.rime, "hanlin_rules_revision", revision_.c_str());
+      session.rules_revision = revision_;
+    }
+  }
+
+  void Refresh() {
+    const auto file = CreateFileW(path_.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      // An empty revision tells Lua to retry rather than cache a read error.
+      revision_ = GetLastError() == ERROR_FILE_NOT_FOUND ? "missing" : "";
+      return;
+    }
+    // Sync tools can restore the same length and last-write timestamp.
+    // ChangeTime also tracks replacements and metadata updates on NTFS.
+    FILE_BASIC_INFO info{};
+    const bool known = GetFileInformationByHandleEx(file, FileBasicInfo, &info, sizeof(info));
+    CloseHandle(file);
+    if (!known || !info.ChangeTime.QuadPart) {
+      revision_.clear();
+      return;
+    }
+    revision_ = std::to_string(info.ChangeTime.QuadPart) + "." +
+                std::to_string(info.LastWriteTime.QuadPart);
+  }
+
+ private:
+  fs::path path_;
+  HANDLE changes_ = INVALID_HANDLE_VALUE;
+  std::string revision_;
 };
 
 HWND ClientWindow(int32_t low, int32_t high) {
@@ -735,6 +797,7 @@ class EngineHost {
     install_directory_ = directory;
     shared_directory_ = shared;
     show_tray_ = enable_tray;
+    rules_.Watch(personal_);
     SetTimer(window, kCheckAutoSync, kAutoSyncCheckInterval, nullptr);
     const DWORD events[] = {EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND};
     for (size_t i = 0; i < std::size(events); ++i)
@@ -756,7 +819,7 @@ class EngineHost {
   // re-read inside the lock so a new pin or weight wins over an old reset.
   template <class Edit>
   bool EditCandidateRules(Edit edit) {
-    const auto path = fs::path(personal_) / L"hanlin_candidate_rules.tsv";
+    const auto path = personal_ / L"hanlin_candidate_rules.tsv";
     const auto lock_path = fs::path(personal_) / L".hanlin-candidate-rules.lock";
     const auto guard = CreateFileW(lock_path.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
                                   FILE_ATTRIBUTE_HIDDEN, nullptr);
@@ -783,6 +846,7 @@ class EngineHost {
     const bool saved = file && MoveFileExW(stage.c_str(), path.c_str(),
                                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
     if (!saved) DeleteFileW(stage.c_str());
+    else rules_.Refresh();
     return saved;
   }
 
@@ -818,7 +882,8 @@ class EngineHost {
     if (saved) pending_restores_.clear();
   }
 
-  bool ChangeCandidatePreference(RimeSessionId id, int value) {
+  bool ChangeCandidatePreference(Session& session, int value) {
+    const auto id = session.rime;
     const auto index = static_cast<size_t>(value & 0xff);
     const int action = value >> 8;
     if (index >= frame_.candidates.size() || !api_->get_input)
@@ -868,6 +933,7 @@ class EngineHost {
       return true;
     });
     if (!saved) return false;
+    rules_.Publish(api_, session);
     if (action == 3) {
       pending_restores_.erase(word);
       api_->highlight_candidate_on_current_page(id, index);
@@ -975,6 +1041,10 @@ class EngineHost {
     const bool tracked = request.request_id && (request.command == Command::Key ||
         request.command == Command::SetAscii || request.command == Command::Select);
     if (tracked && session.history.TryReplay(request, reply)) return reply;
+    if (request.command == Command::Key || request.command == Command::Select ||
+        request.command == Command::RestoreChunk || request.command == Command::RestoreSpelling ||
+        request.command == Command::CandidatePreference || request.command == Command::Page)
+      rules_.Publish(api_, session);
     if (request.command == Command::Key || request.command == Command::Blur ||
         request.command == Command::Clear || request.command == Command::Select) {
       session.fresh = false;
@@ -1147,7 +1217,7 @@ class EngineHost {
         handled = api_->process_key(id, request.args[0] ? XK_Page_Up : XK_Page_Down, 0) != 0;
         break;
       case Command::CandidatePreference:
-        handled = ChangeCandidatePreference(id, request.args[0]);
+        handled = ChangeCandidatePreference(session, request.args[0]);
         break;
       default:
         return reply;
@@ -1572,6 +1642,7 @@ class EngineHost {
   weasel::UI mode_ui_;
   weasel::UI inline_ui_;
   Sessions sessions_;
+  CandidateRulesRevision rules_;
   std::set<std::string> pending_restores_;
   RimeSessionId prepared_session_ = 0;
   State frame_;
@@ -1715,8 +1786,34 @@ bool MigrateLocalLearning(EngineHost& engine, const fs::path& shared, const fs::
   return static_cast<bool>(done);
 }
 
+// A new profile starts with exactly the presets used to compile the shipped
+// dictionaries. An existing override or interrupted update requires deployment.
+bool CanUsePackagedCache(const fs::path& shared, const fs::path& profile) {
+  std::error_code error;
+  auto entry = fs::directory_iterator(profile, error);
+  for (; !error && entry != fs::directory_iterator(); entry.increment(error)) {
+    const auto name = entry->path().filename();
+    if (name != L".hanlin-sync-operation.lock" && name != L".hanlin-librime.lock")
+      return false;
+  }
+  if (error) return false;
+  for (const auto name : {L"wanxiang.custom.yaml", L"default.custom.yaml",
+                          L"hanlin.custom.yaml", L"custom_phrase.txt"}) {
+    if (!fs::is_regular_file(shared / L"preset" / name, error)) return false;
+  }
+  for (const auto name : {L"default.yaml", L"hanlin.yaml", L"wanxiang.schema.yaml",
+                          L"wanxiang.table.bin", L"wanxiang.prism.bin", L"wanxiang.correction.bin",
+                          L"wanxiang_reverse.schema.yaml", L"wanxiang_reverse.prism.bin",
+                          L"wanxiang_reverse.table.bin", L"wanxiang_reverse.reverse.bin"}) {
+    if (!fs::file_size(shared / L"build" / name, error) || error) return false;
+  }
+  return true;
+}
+
 int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& shared,
               const std::wstring& personal, bool deploy, bool enable_tray) {
+  const auto revision = ReadDataRevision(fs::path(shared) / kDataRevision);
+  const bool packaged = !deploy && !revision.empty() && CanUsePackagedCache(shared, personal);
   if (!PrepareUserData(shared, personal, deploy)) return 1;
   const fs::path build = fs::path(personal) / L"build";
   const fs::path previous = fs::path(personal) / L".hanlin-build-previous";
@@ -1724,7 +1821,6 @@ int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& sh
 
   EngineHost engine;
   if (!engine.Load(directory / L"rime.dll")) return 1;
-  const auto revision = ReadDataRevision(fs::path(shared) / kDataRevision);
   std::error_code error;
   const auto profile = fs::path(personal);
   const bool migration = fs::exists(profile / L"rime_ice.userdb", error) &&
@@ -1739,7 +1835,7 @@ int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& sh
     engine.Finalize();
     if (!migrated) return 1;
   }
-  if (deploy || refresh || migration) {
+  if (deploy || (refresh && !packaged) || migration) {
     const bool updated = RefreshGeneratedCache(engine, shared, personal, revision, build, previous, deploy);
     if (!updated) {
       OutputDebugStringW(L"HanLin could not refresh the compiled Rime cache.\n");
@@ -1748,8 +1844,13 @@ int RunEngine(HINSTANCE image, const fs::path& directory, const std::wstring& sh
     if (deploy) return updated ? 0 : 1;
   }
 
+  if (packaged) fs::create_directories(build, error);
   engine.Initialize(shared, personal, false);
   if (!engine.HasSchema() || !engine.PrepareFirstSession()) return 1;
+  if (packaged && !error) {
+    std::ofstream stamp(build / kDataRevision, std::ios::binary);
+    stamp << revision;
+  }
   return RunWindow(image, engine, directory, shared, personal, enable_tray);
 }
 

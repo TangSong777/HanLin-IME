@@ -54,6 +54,7 @@ class CorrectionDecoder {
   };
   vector<Variant> Variants(const string& raw);
   bool Canonical(const string& code);
+  bool Unfinished(const string& tail);
   vector<PinyinPath> Search(const string& input);
   void Feedback(const PinyinPath& path, bool accepted, int amount);
   void Control(const string& action);
@@ -71,7 +72,9 @@ class CorrectionDecoder {
   string raw_;
   string ignored_;
   string previous_, earlier_;
-  map<string, vector<Variant>> cache_;
+  hash_set<string> prefixes_;
+  hash_map<string, vector<Variant>> cache_;
+  deque<string> cache_order_;
   vector<Suggestion> offers_;
   vector<pair<string, int>> transaction_;
   string old_previous_, old_earlier_;

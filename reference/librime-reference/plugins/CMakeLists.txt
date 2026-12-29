@@ -47,9 +47,9 @@ foreach(plugin ${plugins})
   add_subdirectory(${plugin})
   get_filename_component(plugin_dir "${plugin}" ABSOLUTE)
   if(plugin_name STREQUAL "rime-lua" AND EXISTS "${plugin_dir}/thirdparty/lua5.4/lua.h")
-    # Unref discarded candidate coroutines before taking one GC step.
-    # A full collection per translation stalls typing, while relying only on
-    # Lua allocation debt can retain native candidates and their dictionaries.
+    # Empty translators finish on their first resume. Let Lua account for
+    # their allocations instead of forcing a new GC step for every miss.
+    # A stream that yielded can retain the whole native filter chain.
     set(lua_source_dir "${plugin_dir}/src")
     set(lua_gears "${lua_source_dir}/lua_gears.cc")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${lua_gears}")
@@ -58,8 +58,9 @@ foreach(plugin ${plugins})
     if(lua_gears_code MATCHES "${lua_full_gc}")
       set(lua_gc_step [=[LuaTranslation::~LuaTranslation() {
   f_.reset();
+  if (!c_) return;
   lua_->to_state([](lua_State* state) {
-    if (lua_gc(state, LUA_GCISRUNNING)) {
+    if (lua_gc(state, LUA_GCISRUNNING) > 0) {
       lua_gc(state, LUA_GCSTEP, 0);
     }
   });

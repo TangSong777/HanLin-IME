@@ -8,6 +8,7 @@
 #ifndef RIME_TABLE_H_
 #define RIME_TABLE_H_
 
+#include <array>
 #include <cstring>
 #include <rime/common.h>
 #include <rime/dict/mapped_file.h>
@@ -104,7 +105,7 @@ struct Metadata {
 class TableAccessor {
  public:
   TableAccessor() = default;
-  TableAccessor(const Code& index_code,
+  TableAccessor(Code index_code,
                 const List<table::Entry>* entries,
                 double credibility = 0.0,
                 double quality_len = 0.0);
@@ -112,7 +113,7 @@ class TableAccessor {
                 const Array<table::Entry>* entries,
                 double credibility = 0.0,
                 double quality_len = 0.0);
-  TableAccessor(const Code& index_code,
+  TableAccessor(Code index_code,
                 const table::TailIndex* code_map,
                 double credibility = 0.0,
                 double quality_len = 0.0);
@@ -144,7 +145,7 @@ struct SyllableGraph;
 
 class TableQuery {
  public:
-  TableQuery(table::Index* index) : lv1_index_(index) { Reset(); }
+  TableQuery(table::Index* index) : lv1_index_(index) {}
 
   TableAccessor Access(SyllableId syllable_id,
                        double credibility = 0.0,
@@ -164,23 +165,24 @@ class TableQuery {
 
   size_t level() const { return level_; }
 
-  double credibility_sum() const {
-    return credibility_.empty() ? 0 : credibility_.back();
-  }
-  double quality_len_sum() const {
-    return quality_len_.empty() ? 0 : quality_len_.back();
-  }
-  size_t last_pos() const { return last_pos_.empty() ? 0 : last_pos_.back(); }
-
- protected:
-  size_t level_ = 0;
-  Code index_code_;
-  vector<double> credibility_;
-  vector<double> quality_len_;
-  vector<size_t> last_pos_;
+  double credibility_sum() const { return path_[level_].credibility; }
+  double quality_len_sum() const { return path_[level_].quality_len; }
+  size_t last_pos() const { return path_[level_].last_pos; }
 
  private:
   bool Walk(SyllableId syllable_id);
+  Code IndexCode(SyllableId syllable_id) const;
+
+  // Only the first three syllables are indexed. Longer words are read
+  // from the tail, so copying a search branch needs no heap allocation.
+  struct Level {
+    double credibility;
+    double quality_len;
+    size_t last_pos;
+  };
+  size_t level_ = 0;
+  std::array<SyllableId, Code::kIndexCodeMaxLength> index_code_{};
+  std::array<Level, Code::kIndexCodeMaxLength + 1> path_{};
 
   table::HeadIndex* lv1_index_ = nullptr;
   table::TrunkIndex* lv2_index_ = nullptr;

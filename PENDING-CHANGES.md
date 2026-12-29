@@ -17,3 +17,10 @@
 - **文件**  .dsh/skills/github-release-discipline/SKILL.md。
 - **验证**  对照发布基线和远端标签复核，检查旧的删标签、强推及覆盖资产命令已移除。
 - **影响**  维护流程生效，应用无需重新安装。
+
+## 2026-12-29 — 降低连续输入、长句纠错和候选偏好的处理开销
+
+- **类型与内容**  性能优化。词典按索引深度保存查询状态，长词继续走尾索引。纠错路径共享音节和编辑信息，逐项淘汰拼写缓存。跳过空 Lua 翻译流的额外回收步骤。各会话共享候选偏好索引，文件替换后刷新，按权重和固定位置决定读取多少候选。空白资料首次启动复用随包预编译词库。
+- **文件**  reference/librime-reference 下的 plugins/CMakeLists.txt、src/rime/dict/table.{cc,h}、src/rime/gear/correction_decoder.{cc,h}，以及 src/HanLin/EngineHost.cpp、rime-config/lua/hanlin_candidate_rules.lua、src/test/TestHanLin/HanLinFrontendRegression.cpp、README.md。
+- **验证**  重建 x64 引擎，安装包解包核验 102 项。隔离对照 9,001 条响应及 3,000 组候选排序一致。两种架构分别通过常规 38 项、重学 8 项、悬浮窗 11 项、冷启动与重连 5 种场景、连续 600 键和 10,002 键。另测旧资料升级、保留时间戳的偏好替换、v2/v3 阻塞客户端、SSF、滚轮和小键盘。
+- **影响**  同机隔离 TSF 连打 10,002 键，x64 单键 P95 从 5.02 降至 3.28 毫秒，x86 从 7.50 降至 6.50 毫秒。已有资料沿用迁移和配置编译流程。构建此提交需要匹配新源码的定制引擎。

@@ -319,7 +319,8 @@ bool TestRelearning() {
   Client client;
   State state;
   if (!client.Call({}, state) || !state.session) return false;
-  const auto session = state.session;
+  auto session = state.session;
+  const auto first_session = session;
   auto send = [&](Command command, int value = 0, uint32_t revision = 0) {
     return client.Call({kProtocolVersion, command, session,
                         {value, static_cast<int32_t>(revision)}}, state) &&
@@ -366,8 +367,21 @@ bool TestRelearning() {
       Check(type("nihao") && preference(3) && send(Command::Clear) &&
             assemble() && check_word(false), "remove again resets previous observations") &&
       Check(choose("ni'hao", L"你好") && check_word(true), "explicit selection restores immediately");
+  // Prime two separate Rime contexts, then edit one while the other is idle.
+  bool shared = ok && client.Call({}, state) && state.session && state.session != first_session;
+  if (shared) {
+    session = state.session;
+    shared = type("nihao") && preference(19) && index(L"你好") < 0 &&
+             send(Command::Page, 0, state.menu_revision) && index(L"你好") == 3 &&
+             send(Command::Clear);
+    client.Call({kProtocolVersion, Command::Close, session}, state);
+    session = first_session;
+    shared = shared && type("nihao") && index(L"你好") < 0 &&
+             send(Command::Page, 0, state.menu_revision) && index(L"你好") == 3 &&
+             preference(4) && send(Command::Clear) && check_word(true);
+  }
   client.Call({kProtocolVersion, Command::Close, session}, state);
-  return ok;
+  return Check(shared, "page-two pin and reset propagate between sessions");
 }
 
 bool TestTransport() {

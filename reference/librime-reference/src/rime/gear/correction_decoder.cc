@@ -19,6 +19,7 @@ namespace {
 enum Edit { Repeat = 1, Swap = 2, Neighbor = 4, Missing = 8, Extra = 16,
             Boundary = 32, Distant = 64 };
 constexpr size_t kBeam = 32;
+constexpr size_t kVariantCacheSize = 2048;
 constexpr size_t kMaxRecords = 8192;
 constexpr int kWindowDays = 45;
 
@@ -361,6 +362,24 @@ vector<CorrectionDecoder::Variant> CorrectionDecoder::Variants(const string& raw
   return variants;
 }
 
+bool CorrectionDecoder::Unfinished(const string& tail) {
+  // The correction index also contains deletions. Cache only verified
+  // prefixes of canonical syllables, a finite set for this loaded index.
+  if (prefixes_.count(tail)) return true;
+  vector<Prism::Match> matches;
+  index_.ExpandSearch(tail, &matches, 0);
+  for (const auto& match : matches) {
+    for (auto a = index_.QuerySpelling(match.value); !a.exhausted(); a.Next()) {
+      const auto spelling = a.properties().tips;
+      if (spelling.size() > tail.size() && spelling.compare(0, tail.size(), tail) == 0) {
+        prefixes_.insert(tail);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 vector<PinyinPath> CorrectionDecoder::Search(const string& input) {
   const auto& settings = store_->settings;
   const size_t size = input.size();
@@ -375,42 +394,34 @@ vector<PinyinPath> CorrectionDecoder::Search(const string& input) {
   }
   if (exact.back()) return {};
 
-  // The last syllable may still be in progress. The index also contains
-  // deletions, so verify the prefix against the original spelling.
+  // The last syllable may still be in progress.
   vector<bool> unfinished(size);
   for (size_t len = 1; len < 6 && len <= size; ++len) {
     const size_t pos = size - len;
-    const auto tail = input.substr(pos);
-    vector<Prism::Match> matches;
-    index_.ExpandSearch(tail, &matches, 0);
-    for (const auto& match : matches) {
-      for (auto a = index_.QuerySpelling(match.value); !a.exhausted(); a.Next()) {
-        const auto spelling = a.properties().tips;
-        if (spelling.size() > len && spelling.compare(0, len, tail) == 0) {
-          unfinished[pos] = true;
-          break;
-        }
-      }
-      if (unfinished[pos]) break;
-    }
+    unfinished[pos] = Unfinished(input.substr(pos));
     if (exact[pos] && unfinished[pos]) return {};
   }
 
-  struct Node {
-    const Node* previous = nullptr;
+  // An extension can enter many paths. Keep its strings once, outside
+  // the sorted beam, so pruning and insertion only move small records.
+  struct Edge {
     PinyinStep step;
     string edit;
+    size_t split;
+  };
+  vector<Edge> edges;
+  struct Node {
+    const Node* previous = nullptr;
+    size_t edge = 0;
     double cost = 0;
     double score = 0;
     int operations = 0;
-    size_t split = 0;
   };
   // All edges go forward. Once a position is expanded, its entries cannot
   // move again. Only unfold complete paths after the beam has been pruned.
   vector<vector<Node>> beams(size + 1);
   beams[0].emplace_back();
   const int limit = std::min(settings.operations, operation_limit_);
-  if (cache_.size() > 2048) cache_.clear();
   for (size_t pos = 0; pos < size; ++pos) {
     if (beams[pos].empty()) continue;
     auto extend = [&](size_t end, const Variant& variant, size_t split) {
@@ -425,6 +436,7 @@ vector<PinyinPath> CorrectionDecoder::Search(const string& input) {
       const double penalty = (split ? 0.90 : 0.45) +
                              (variant.spelling.size() == 1 ? 0.4 : 0.0);
       auto& target = beams[end];
+      const size_t edge = edges.size();
       for (const auto& prior : beams[pos]) {
         const int count = prior.operations + variant.count;
         if (count > limit || prior.cost + cost > 8.0) continue;
@@ -432,15 +444,25 @@ vector<PinyinPath> CorrectionDecoder::Search(const string& input) {
         if (target.size() == kBeam && rank >= target.back().score) break;
         auto at = std::upper_bound(target.begin(), target.end(), rank,
             [](double score, const Node& node) { return score < node.score; });
-        target.insert(at, {&prior, {variant.spelling, end}, edit,
-                           prior.cost + cost, rank, count, split});
+        if (edge == edges.size())
+          edges.push_back({{variant.spelling, end}, std::move(edit), split});
+        target.insert(at, {&prior, edge, prior.cost + cost, rank, count});
         if (target.size() > kBeam) target.pop_back();
       }
     };
     for (size_t len = 1; len <= 7 && pos + len <= size; ++len) {
       string raw = input.substr(pos, len);
       auto it = cache_.find(raw);
-      if (it == cache_.end()) it = cache_.emplace(raw, Variants(raw)).first;
+      if (it == cache_.end()) {
+        // Evict a single spelling. A full reset makes the next long input
+        // rebuild every previously seen substring on the same keystroke.
+        if (cache_.size() == kVariantCacheSize) {
+          cache_.erase(cache_order_.front());
+          cache_order_.pop_front();
+        }
+        cache_order_.push_back(raw);
+        it = cache_.emplace(raw, Variants(raw)).first;
+      }
       for (const auto& variant : it->second) {
         if (len == 1 && variant.count && (!exact[pos] || pos + 1 == size)) continue;
         if (variant.count && pos + len == size && unfinished[pos]) {
@@ -477,15 +499,17 @@ vector<PinyinPath> CorrectionDecoder::Search(const string& input) {
     path.operations = tail.operations;
     string spelling;
     for (const Node* n = &tail; n->previous; n = n->previous) {
-      if (!n->edit.empty()) path.edits.push_back(n->edit);
-      if (n->split) {
-        path.steps.push_back({n->step.spelling.substr(n->split), n->step.end});
-        path.steps.push_back({n->step.spelling.substr(0, n->split),
-                              n->previous->step.end + n->split});
+      const auto& edge = edges[n->edge];
+      if (!edge.edit.empty()) path.edits.push_back(edge.edit);
+      if (edge.split) {
+        path.steps.push_back({edge.step.spelling.substr(edge.split), edge.step.end});
+        // A boundary swap preserves the combined length of both syllables.
+        const size_t start = edge.step.end - edge.step.spelling.size();
+        path.steps.push_back({edge.step.spelling.substr(0, edge.split), start + edge.split});
       } else {
-        path.steps.push_back(n->step);
+        path.steps.push_back(edge.step);
       }
-      spelling = n->step.spelling + spelling;
+      spelling = edge.step.spelling + spelling;
     }
     if (path.steps.size() < 2 || !unique.insert(spelling).second) continue;
     std::reverse(path.steps.begin(), path.steps.end());
