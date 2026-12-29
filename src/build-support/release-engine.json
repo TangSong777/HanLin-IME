@@ -1,0 +1,30 @@
+{
+  "origin": "HanLin-IME 2.3.0 / 22ddd8075f86deb97ae2dbe4a20b03eb8cc69470",
+  "sourceFingerprint": "491CD94FE51FB1D47B44CF85A1667B7435DCC8052FC8B3E5DEFDBFC1FF7EE659",
+  "sha256": "D52B524CCF220D5CEFD667A4E7B0798F3E683D74A45859E06711802C63955112",
+  "architecture": "x64",
+  "plugins": {
+    "lua": "8ED69AF6FB8D1607F772D80E6A0B3F3E7C73D8B4E1821F9CCB6308720B14C2DC",
+    "octagram": "BCC33159DAD4180A5058859B1FDECE178DC4E4FA10D5E0E871FAF7AACBD88B6D",
+    "predict": "D591B2338A94CF98243D479DE93557F2EA3B6D4D3EF3BBE591C8D6D221BB2C53"
+  },
+  "compiler": "MSVC Release",
+  "dependencies": [
+    "librime 1.17.0 (HanLin)",
+    "Boost 1.82.0",
+    "Lua 5.4.7",
+    "librime-lua",
+    "Octagram",
+    "Predict"
+  ],
+  "options": [
+    "BUILD_STATIC=ON",
+    "ENABLE_LOGGING=OFF",
+    "BUILD_MERGED_PLUGINS=ON"
+  ],
+  "features": [
+    "correction index",
+    "feedback",
+    "candidate relearning"
+  ]
+}

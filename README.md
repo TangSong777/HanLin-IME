@@ -95,6 +95,8 @@ pwsh -NoProfile -File .\src\build-hanlin.ps1 -EngineDll 'C:\Program Files\HanLin
 pwsh -NoProfile -File .\src\installer\build-installer.ps1
 ```
 
+默认引擎位置为 .local-build-inputs/rime.dll。构建和打包都要校验 src/build-support/release-engine.json 中的发行引擎记录。自行重建引擎时，在 DLL 旁提供 rime.dll.json，按该格式记录来源、版本、工具链、依赖、功能、选项及 SHA-256。对实际编译使用的 librime 源码根目录运行 HanLinBuild.ps1 中的 Get-HanLinEngineSourceFingerprint 和 Get-HanLinPluginFingerprints，记录核心和三个插件的指纹。使用预编译发行引擎时会复核仓库核心源码及本地已有的插件源码。保留整句纠错、反馈、重学与插件测试记录。历史 Weasel 工具和 src/INSTALL.md 仅用于上游参考。
+
 默认从 `rime-config` 预编译公开词库，产物写入 `src\installer\output`。版本号统一从 `src\installer\HanLin.iss` 读取。开发提交进入 `snapshot`，发布时将通过验收的提交快进到 `master`，再推送版本标签与 Release。
 
 ## 许可与来源

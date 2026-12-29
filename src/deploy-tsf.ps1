@@ -6,6 +6,7 @@ param(
     [string]$UserDataDir,
     [string]$LegacyServerPath,
     [string]$InstallPackage,
+    [string]$ExpectedSha256,
     [switch]$PrepareOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -30,6 +31,7 @@ function Invoke-HanLinProcess([string]$Program, [string[]]$Arguments) {
     } finally { $process.Dispose() }
 }
 
+$externalPackage = [bool]$InstallPackage
 if (-not $InstallPackage) {
     $out = Join-Path $BuildRoot ('local-install-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
     $manifest = Get-Content -LiteralPath (Join-Path $BuildRoot 'HanLinBuild.json') -Raw | ConvertFrom-Json
@@ -40,6 +42,15 @@ if (-not $InstallPackage) {
 $package = Get-Item -LiteralPath $InstallPackage
 Write-Host "本地安装包 $($package.FullName)"
 if ($PrepareOnly) { return }
+if ($externalPackage -and !$ExpectedSha256) { throw '外部安装包需要提供已验收的 -ExpectedSha256。' }
+if ($ExpectedSha256 -and (Get-FileHash -LiteralPath $package.FullName).Hash -ne $ExpectedSha256) {
+    throw '安装包摘要不匹配。'
+}
+$desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'HanLin-IME'
+if ($previousUserDir -ieq (Join-Path $desktop 'Data') -and
+    (Test-Path -LiteralPath (Join-Path $desktop 'HanLinHost.exe'))) {
+    throw '此用户由桌面后端管理。请从共享更新入口同步桌面、系统回退和两种架构的 TSF。'
+}
 if ($LegacyServerPath) { $LegacyServerPath = (Get-Item -LiteralPath $LegacyServerPath).FullName }
 
 $backup = Join-Path $env:LOCALAPPDATA ('HanLin\deployment-backups\' +

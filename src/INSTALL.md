@@ -1,3 +1,5 @@
+> Historical Weasel instructions. For HanLin, use the native build and verified engine in [the project README](../README.md#源码和构建).
+
 # How to Rime with Weasel
 
 ## Preparation

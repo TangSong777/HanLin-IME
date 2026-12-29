@@ -52,6 +52,9 @@ if ($manifest.version -cne $packageVersion -or $manifest.sourceFingerprint -cne 
     throw '构建记录与当前前端源码或版本不同，请重新运行 build-hanlin.ps1。'
 }
 
+if (!$manifest.engine) { throw '请使用带引擎清单的构建重新打包。' }
+$null = Assert-HanLinEngine (Join-Path $BuildRoot 'hanlin-tip-x64\rime.dll') $src $manifest.engine
+
 # Never stage a local Rime profile. Its schema files may look like release inputs.
 $privateName = '\.userdb(?:\.|$)|^(?:installation\.yaml|user\.yaml|stats\.log|hanlin-word-backups|sync|build|sogou_phrases\.txt)$|^\.hanlin-'
 $privateSource = Get-ChildItem -LiteralPath $config -Recurse -Force | Where-Object {

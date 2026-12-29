@@ -1,6 +1,6 @@
 #Requires -Version 7.0
 param(
-    [string]$EngineDll = (Join-Path $PSScriptRoot 'dist\rime.dll'),
+    [string]$EngineDll = (Join-Path $PSScriptRoot '..\.local-build-inputs\rime.dll'),
     [string]$OutputRoot = (Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\IME\output'),
     [string]$SharedDataDir,
     [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')] [string]$Version,
@@ -15,6 +15,7 @@ $cmake = (Get-Command cmake.exe -CommandType Application).Source
 $boost = Get-BoostRoot
 $source = Join-Path $PSScriptRoot 'HanLin'
 $engine = (Get-Item -LiteralPath $EngineDll).FullName
+$engineRecord = Assert-HanLinEngine $engine $PSScriptRoot
 $includeOption = ''
 if ($EngineIncludeDir) {
     $headers = (Get-Item -LiteralPath $EngineIncludeDir).FullName
@@ -81,9 +82,11 @@ $hashes = [ordered]@{}
 foreach ($artifact in (Get-HanLinBuildArtifacts).GetEnumerator()) {
     $hashes[$artifact.Key] = (Get-FileHash -LiteralPath (Join-Path $output $artifact.Value)).Hash
 }
+if ($hashes['rime.dll'] -ne $engineRecord.sha256) { throw '引擎文件在构建期间发生变化。' }
 $manifest = [ordered]@{
     version = $Version
     sourceFingerprint = $sourceFingerprint
+    engine = $engineRecord
     artifacts = $hashes
 }
 $pendingManifest = "$manifestFile.$([Guid]::NewGuid().ToString('N')).tmp"
