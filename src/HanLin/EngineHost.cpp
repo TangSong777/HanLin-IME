@@ -113,7 +113,7 @@ bool AddCandidateFilter(const fs::path& shared, const fs::path& personal) {
     std::smatch match;
     if (std::regex_search(config, match, sequence)) {
       const auto position = static_cast<size_t>(match.position() + match.length());
-      const auto indent = match[2].length();
+      const size_t indent = match[2].length();
       size_t last = position;
       std::string padding(indent + 2, ' ');
       for (size_t start = position; start < config.size();) {
@@ -291,6 +291,11 @@ struct Session {
   std::string pending_snapshot;
   bool fresh = true;
   std::string rules_revision;
+  // Correction paths are a Rime property that normally remains unchanged
+  // across an input burst. Keep the parsed hints with the session so each
+  // key only pays for the property read and not a map allocation/parsing pass.
+  std::string correction_paths;
+  std::map<std::string, std::wstring> correction_hints;
 };
 
 // All sessions read one atomically replaced preferences file. Watch its
@@ -1424,7 +1429,13 @@ class EngineHost {
     state.composing = !state.preedit.empty() || context.menu.num_candidates > 0;
     if (state.composing && prefix.empty() && suffix.empty() && state.commit.empty())
       state.snapshot = Wide(Property(id, "hanlin_snapshot"));
-    const auto corrections = CorrectionHints(Property(id, "hanlin_paths"));
+    auto& session = sessions_.at(token);
+    const auto correction_paths = Property(id, "hanlin_paths");
+    if (correction_paths != session.correction_paths) {
+      session.correction_paths = correction_paths;
+      session.correction_hints = CorrectionHints(correction_paths);
+    }
+    const auto& corrections = session.correction_hints;
     state.last_page = context.menu.is_last_page != 0;
     state.page = static_cast<uint32_t>(context.menu.page_no);
     state.selection = static_cast<uint32_t>(context.menu.highlighted_candidate_index);
