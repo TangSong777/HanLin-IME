@@ -36,6 +36,13 @@ namespace HanLin.Tools
                 "一条\tyitiao", "Codec\tcodec\t10", "CODEC\tCODEC\t20" });
             var before = words.Read();
             Check(before.Entries.Length == 3 && before.Entries[0].Code == "chatgpt", "case-insensitive listing");
+            var weights = new WordSnapshot("", new[] {
+                "甲\ta\t100", "乙\tb", "丙\tc\t03", "丁\td\t20", "戊\te\t3", "己\tf\t25%", "庚\tg\t0"
+            }).Entries;
+            Check(string.Concat(WordWindow.OrderEntries(weights, 2, true).Select(row => row.Word)) == "庚丙戊丁甲乙己",
+                "sort numeric weights, preserve ties and place legacy weights last");
+            Check(string.Concat(WordWindow.OrderEntries(weights, 2, false).Select(row => row.Word)) == "甲丁丙戊庚乙己" &&
+                weights[5].Weight == "25%", "descending weights preserve unknown values");
             var normalized = WordStore.Normalize(before.Lines);
             Check(normalized.Count(line => line.StartsWith("ChatGPT\tchatgpt")) == 1 &&
                 normalized.Count(line => line.IndexOf("codec", StringComparison.OrdinalIgnoreCase) >= 0) == 2, "keep conflicting weights");
@@ -88,11 +95,41 @@ namespace HanLin.Tools
             }
             finally { history.Close(); }
             using (var manager = new WordWindow(host)) Render(manager, Path.Combine(directory, "words.png"));
+            CheckCandidateRules(directory);
             using (var settings = new SettingsWindow(host)) Render(settings, Path.Combine(directory, "settings.png"));
             Console.WriteLine("HanLin tools regression: PASS");
             Console.WriteLine("Heading font: " + Theme.Heading.FontFamily.Name);
             Console.WriteLine(directory);
             return 0;
+        }
+
+        private static void CheckCandidateRules(string directory)
+        {
+            File.WriteAllLines(Path.Combine(directory, "hanlin_candidate_rules.tsv"), new[] {
+                "ba\t吧\t0\t1", "ba\t把\t0\t2", "xx\t学习\t-1000\t0"
+            });
+            using (var window = new CandidateRulesWindow(directory))
+            using (var status = new Label())
+            {
+                Render(window, Path.Combine(directory, "rules.png"));
+                var grid = window.Body.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<DataGridView>().Single();
+                int index = grid.Rows.Add("ba", "八", "", "3", false);
+                var row = grid.Rows[index];
+                var lines = new System.Collections.Generic.List<string>();
+                Check(CandidateRulesWindow.CollectRules(grid, lines, status) && lines.Contains("ba\t八\t0\t3") &&
+                    lines.Contains("xx\t学习\t0\t0\trelearn"), "pin without weight and preserve legacy relearning");
+                row.Cells["pin"].Value = "2";
+                lines.Clear();
+                Check(!CandidateRulesWindow.CollectRules(grid, lines, status) && grid.CurrentCell == row.Cells["pin"],
+                    "pin conflict points to the conflicting cell");
+                row.Cells["reset"].Value = true;
+                Check((string)row.Cells["pin"].Value == "0", "relearning clears pin");
+                row.Cells["weight"].Value = "-7";
+                row.Cells["pin"].Value = "";
+                lines.Clear();
+                Check(CandidateRulesWindow.CollectRules(grid, lines, status) && lines.Contains("ba\t八\t-7\t0"),
+                    "weight alone cancels relearning without pinning");
+            }
         }
 
         private static void Render(Form window, string path)

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -25,6 +26,7 @@ namespace HanLin.Tools
         private readonly InkButton save = new InkButton("添加", true);
         private readonly InkButton delete = new InkButton("删除");
         private WordSnapshot snapshot;
+        private WordEntry[] orderedEntries;
         private WordEntry[] visibleEntries = new WordEntry[0];
         private int sortColumn = -1;
         private bool sortAscending = true;
@@ -37,23 +39,27 @@ namespace HanLin.Tools
             this.host = host;
             host.Words.Seed(Path.Combine(host.Preset, "custom_phrase.txt"));
             var layout = Theme.Layout(1, 43, 0, 47);
-            var top = Theme.Layout(3, 0);
+            var top = Theme.Layout(5, 0);
             top.ColumnStyles[0] = new ColumnStyle(SizeType.Absolute, 132);
             top.ColumnStyles[1] = new ColumnStyle(SizeType.Percent, 100);
-            top.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 93);
+            top.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 62);
+            top.ColumnStyles[3] = new ColumnStyle(SizeType.Absolute, 93);
+            top.ColumnStyles[4] = new ColumnStyle(SizeType.Absolute, 110);
             top.Controls.Add(Theme.Label("查找词条或编码", Theme.Small, Theme.Muted), 0, 0);
             top.Controls.Add(search, 1, 0);
+            var clear = new InkButton("清空") { Enabled = false, AccessibleName = "清空搜索词" };
+            Tips.Add(clear, "清空搜索词 (Esc)");
+            clear.Click += (sender, args) => ClearSearch();
+            top.Controls.Add(clear, 2, 0);
             var reload = new InkButton("重新读取");
             Tips.Add(reload, "从数据文件夹重新读取自定义词条");
             reload.Click += (sender, args) => Act(Reload);
-            top.Controls.Add(reload, 2, 0);
-            top.ColumnCount = 4;
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+            top.Controls.Add(reload, 3, 0);
             var preferences = new InkButton("候选偏好…");
             preferences.Click += (sender, args) => Act(() => {
                 using (var rules = new CandidateRulesWindow(host.DirectoryPath)) rules.ShowDialog(this);
             });
-            top.Controls.Add(preferences, 3, 0);
+            top.Controls.Add(preferences, 4, 0);
             layout.Controls.Add(top, 0, 0);
 
             var panes = Theme.Layout(2, 0);
@@ -122,21 +128,26 @@ namespace HanLin.Tools
             footer.Controls.Add(deploy, 3, 0);
             layout.Controls.Add(footer, 0, 2);
             Body.Controls.Add(layout);
-            search.TextChanged += (sender, args) => RenderRows();
+            search.TextChanged += (sender, args) =>
+            {
+                clear.Enabled = search.Text.Length > 0;
+                RenderRows();
+            };
             table.CellClick += (sender, args) =>
             {
                 if (args.RowIndex >= 0 && args.RowIndex < visibleEntries.Length)
-                    SelectWord(visibleEntries[args.RowIndex]);
+                    EditRow(args.RowIndex);
             };
             table.KeyDown += (sender, args) =>
             {
-                if (args.KeyCode == Keys.Enter && visibleEntries.Length > 0)
+                if (args.KeyData == Keys.Enter && visibleEntries.Length > 0)
                 {
-                    if (table.CurrentCell == null) table.CurrentCell = table.Rows[0].Cells[0];
-                    int row = table.CurrentCell.RowIndex;
-                    table.Rows[row].Selected = true;
-                    SelectWord(visibleEntries[row]);
-                    word.Focus();
+                    FocusResult(Math.Max(0, table.CurrentCellAddress.Y), true);
+                    args.SuppressKeyPress = true;
+                }
+                else if (args.KeyData == Keys.Up && table.CurrentCellAddress.Y == 0)
+                {
+                    FocusSearch();
                     args.SuppressKeyPress = true;
                 }
             };
@@ -157,9 +168,39 @@ namespace HanLin.Tools
 
         private void Reload()
         {
-            snapshot = host.Words.Read();
+            SetSnapshot(host.Words.Read());
+        }
+
+        private void SetSnapshot(WordSnapshot next)
+        {
+            snapshot = next;
             SelectWord(null);
+            RefreshOrder();
+        }
+
+        private void RefreshOrder()
+        {
+            orderedEntries = OrderEntries(snapshot.Entries, sortColumn, sortAscending);
             RenderRows();
+        }
+
+        internal static WordEntry[] OrderEntries(WordEntry[] entries, int column, bool ascending)
+        {
+            if (column < 0) return entries;
+            if (column == 2)
+            {
+                // Keep default and legacy weights last in either direction, without rewriting them.
+                return entries.OrderBy(entry =>
+                {
+                    int value;
+                    if (!int.TryParse(entry.Weight, NumberStyles.None, CultureInfo.InvariantCulture, out value))
+                        return long.MaxValue;
+                    return ascending ? value : -value;
+                }).ToArray();
+            }
+            Func<WordEntry, string> key = entry => CellText(entry, column);
+            return (ascending ? entries.OrderBy(key, StringComparer.CurrentCulture)
+                : entries.OrderByDescending(key, StringComparer.CurrentCulture)).ToArray();
         }
 
         private void RenderRows()
@@ -167,17 +208,9 @@ namespace HanLin.Tools
             if (snapshot == null) return;
             Tips.HideIfCurrent(table);
             string query = search.Text.Trim();
-            IEnumerable<WordEntry> entries = snapshot.Entries;
-            if (query.Length > 0)
-                entries = entries.Where(item => item.Word.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    item.Code.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
-            if (sortColumn >= 0)
-            {
-                Func<WordEntry, string> key = entry => CellText(entry, sortColumn);
-                entries = sortAscending ? entries.OrderBy(key, StringComparer.CurrentCulture)
-                    : entries.OrderByDescending(key, StringComparer.CurrentCulture);
-            }
-            visibleEntries = entries as WordEntry[] ?? entries.ToArray();
+            visibleEntries = query.Length == 0 ? orderedEntries : orderedEntries.Where(item =>
+                item.Word.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                item.Code.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
             int column = table.CurrentCell != null ? table.CurrentCell.ColumnIndex : 0;
             // A large drop in RowCount removes virtual rows one at a time.
             if (table.RowCount - visibleEntries.Length > visibleEntries.Length)
@@ -205,7 +238,7 @@ namespace HanLin.Tools
             if (sortColumn >= 0) table.Columns[sortColumn].HeaderCell.SortGlyphDirection = SortOrder.None;
             sortAscending = sortColumn != args.ColumnIndex || !sortAscending;
             sortColumn = args.ColumnIndex;
-            RenderRows();
+            RefreshOrder();
             table.Columns[sortColumn].HeaderCell.SortGlyphDirection = sortAscending ? SortOrder.Ascending : SortOrder.Descending;
         }
 
@@ -239,10 +272,8 @@ namespace HanLin.Tools
 
         private void ChangeWord(bool remove)
         {
-            snapshot = host.Words.Edit(snapshot.Revision, selected == null ? null : selected.Key,
-                remove, word.Text, code.Text, weight.Text);
-            SelectWord(null);
-            RenderRows();
+            SetSnapshot(host.Words.Edit(snapshot.Revision, selected == null ? null : selected.Key,
+                remove, word.Text, code.Text, weight.Text));
             ShowStatus(remove ? "词条已删除，部署后生效。" : "词条已保存，部署后生效。");
         }
 
@@ -277,9 +308,7 @@ namespace HanLin.Tools
                     ShowStatus("已取消导入。");
                     return;
                 }
-                snapshot = await Task.Run(() => host.Words.ApplyImport(plan));
-                RenderRows();
-                SelectWord(null);
+                SetSnapshot(await Task.Run(() => host.Words.ApplyImport(plan)));
                 ShowStatus("新增 " + plan.Additions.Length + " 条，部署后生效。" + skipped);
             }
             catch (Exception error) { ShowStatus(error.Message, true); }
@@ -308,10 +337,50 @@ namespace HanLin.Tools
             base.OnFormClosing(e);
         }
 
+        private void ClearSearch()
+        {
+            search.Text = "";
+            search.Focus();
+        }
+
+        private void FocusSearch()
+        {
+            search.Focus();
+            search.SelectAll();
+        }
+
+        private void EditRow(int index)
+        {
+            if (visibleEntries[index] != selected)
+                SelectWord(visibleEntries[index]);
+        }
+
+        private void FocusResult(int index, bool edit)
+        {
+            if (visibleEntries.Length == 0) return;
+            table.CurrentCell = table.Rows[index].Cells[0];
+            table.Rows[index].Selected = true;
+            if (edit)
+            {
+                EditRow(index);
+                word.Focus();
+            }
+            else table.Focus();
+        }
+
         protected override bool ProcessCmdKey(ref Message message, Keys keys)
         {
-            if (keys != (Keys.Control | Keys.F) || busy) return base.ProcessCmdKey(ref message, keys);
-            search.Focus();
+            if (busy) return base.ProcessCmdKey(ref message, keys);
+            if (keys == (Keys.Control | Keys.F))
+                FocusSearch();
+            else if (keys == Keys.Escape && search.Text.Length > 0)
+                ClearSearch();
+            else if (search.ContainsFocus && (keys == Keys.Down || keys == Keys.Up))
+                FocusResult(keys == Keys.Up ? visibleEntries.Length - 1 : 0, false);
+            else if (search.ContainsFocus && keys == Keys.Enter)
+                FocusResult(Math.Max(0, table.CurrentCellAddress.Y), true);
+            else
+                return base.ProcessCmdKey(ref message, keys);
             return true;
         }
     }
@@ -709,12 +778,25 @@ namespace HanLin.Tools
             grid.Columns.Add("weight", "权重");
             grid.Columns.Add("pin", "固定位置");
             grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "reset", HeaderText = "待重学" });
+            grid.DefaultValuesNeeded += (sender, args) =>
+            {
+                args.Row.Cells["weight"].Value = "0";
+                args.Row.Cells["pin"].Value = "0";
+                args.Row.Cells["reset"].Value = false;
+            };
+            var otherLines = new List<string>();
             foreach (string line in original.Split(new[] {'\r', '\n'}, StringSplitOptions.RemoveEmptyEntries))
             {
                 var columns = line.Split('\t');
-                if (columns.Length < 4) continue;
+                if (columns.Length < 4)
+                {
+                    otherLines.Add(line);
+                    continue;
+                }
                 bool pending = columns[2] == "-1000" || (columns.Length >= 5 && columns[4] == "relearn");
-                grid.Rows.Add(columns[0], columns[1], pending ? "0" : columns[2], pending ? "0" : columns[3], pending);
+                int index = grid.Rows.Add(columns[0], columns[1], pending ? "0" : columns[2], pending ? "0" : columns[3], pending);
+                // A null tag marks a new rule. Keep extension columns on existing rules.
+                grid.Rows[index].Tag = columns.Length > 4 && !pending ? "\t" + string.Join("\t", columns.Skip(4)) : "";
             }
             grid.CurrentCellDirtyStateChanged += (sender, args) =>
             {
@@ -730,12 +812,18 @@ namespace HanLin.Tools
                     cells["weight"].Value = "0";
                     cells["pin"].Value = "0";
                 }
-                else if ((args.ColumnIndex == 2 || args.ColumnIndex == 3) &&
-                         Convert.ToString(cells[args.ColumnIndex].Value).Trim() != "0")
-                    cells["reset"].Value = false;
+                else if (args.ColumnIndex == 2 || args.ColumnIndex == 3)
+                {
+                    int value;
+                    if (int.TryParse(Convert.ToString(cells[args.ColumnIndex].Value), NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out value) && value != 0)
+                        cells["reset"].Value = false;
+                }
             };
             layout.Controls.Add(grid, 0, 1);
             var footer = Theme.Layout(3, 0);
+            footer.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 86);
+            footer.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 86);
             var status = Theme.Label("", Theme.Small, Theme.Alert);
             footer.Controls.Add(status, 0, 0);
             var cancel = new InkButton("取消");
@@ -744,30 +832,9 @@ namespace HanLin.Tools
             var save = new InkButton("保存", true);
             save.Click += (sender, args) =>
             {
-                grid.EndEdit();
-                var lines = new System.Collections.Generic.List<string>();
-                var keys = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-                var positions = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
-                foreach (DataGridViewRow row in grid.Rows)
-                {
-                    if (row.IsNewRow) continue;
-                    var fields = row.Cells.Cast<DataGridViewCell>().Select(cell => Convert.ToString(cell.Value).Trim()).ToArray();
-                    int weight, pin;
-                    if (fields.Take(2).Any(value => value.Length == 0 || value.IndexOfAny(new[] {'\t', '\r', '\n'}) >= 0) ||
-                        !int.TryParse(fields[2], out weight) || weight < -100 || weight > 100 ||
-                        !int.TryParse(fields[3], out pin) || pin < 0 || pin > 9 ||
-                        !keys.Add(fields[0] + "\t" + fields[1]) ||
-                        (pin > 0 && !positions.Add(fields[0] + "\t" + pin)))
-                    {
-                        status.Text = "请检查重复词条、固定位置或数值。";
-                        grid.CurrentCell = row.Cells[0];
-                        return;
-                    }
-                    if (true.Equals(row.Cells["reset"].Value))
-                        lines.Add(fields[0] + "\t" + fields[1] + "\t0\t0\trelearn");
-                    else if (weight != 0 || pin != 0)
-                        lines.Add(fields[0] + "\t" + fields[1] + "\t" + weight + "\t" + pin);
-                }
+                if (!grid.EndEdit()) return;
+                var lines = new List<string>(otherLines);
+                if (!CollectRules(grid, lines, status)) return;
                 try
                 {
                     using (new FileStream(Path.Combine(directory, ".hanlin-candidate-rules.lock"),
@@ -798,6 +865,57 @@ namespace HanLin.Tools
             footer.Controls.Add(save, 2, 0);
             layout.Controls.Add(footer, 0, 2);
             Body.Controls.Add(layout);
+        }
+
+        internal static bool CollectRules(DataGridView grid, List<string> lines, Label status)
+        {
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            var positions = new HashSet<string>(StringComparer.Ordinal);
+            var invalid = new[] { '\t', '\r', '\n', '\0' };
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                if (row.IsNewRow) continue;
+                var fields = row.Cells.Cast<DataGridViewCell>().Select(cell => Convert.ToString(cell.Value).Trim()).ToArray();
+                if (fields[2] == "") fields[2] = "0";
+                if (fields[3] == "") fields[3] = "0";
+                bool pending = true.Equals(row.Cells["reset"].Value);
+                if (fields[0] == "" && fields[1] == "" && fields[2] == "0" && fields[3] == "0" && !pending)
+                    continue;
+                if (fields[0] == "" || fields[0].IndexOfAny(invalid) >= 0)
+                    return Reject(grid, status, row.Cells[0], "请输入有效编码。");
+                if (fields[1] == "" || fields[1].IndexOfAny(invalid) >= 0)
+                    return Reject(grid, status, row.Cells[1], "请输入有效候选。");
+                int weight, pin;
+                if (!int.TryParse(fields[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out weight) ||
+                    weight < -100 || weight > 100)
+                    return Reject(grid, status, row.Cells[2], "权重范围为 −100 到 100。");
+                if (!int.TryParse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out pin) ||
+                    pin < 0 || pin > 9)
+                    return Reject(grid, status, row.Cells[3], "固定位置为 1 到 9，填 0 取消固定。");
+                string key = fields[0] + "\t" + fields[1];
+                if (!keys.Add(key))
+                    return Reject(grid, status, row.Cells[1], "同一编码下已有该候选。");
+                if (pending)
+                    lines.Add(key + "\t0\t0\trelearn");
+                else if (weight != 0 || pin != 0 || !string.IsNullOrEmpty((string)row.Tag))
+                {
+                    if (pin > 0 && !positions.Add(fields[0] + "\t" + pin))
+                        return Reject(grid, status, row.Cells[3], "同一编码下该位置已被占用。");
+                    lines.Add(key + "\t" + weight.ToString(CultureInfo.InvariantCulture) + "\t" +
+                        pin.ToString(CultureInfo.InvariantCulture) + (string)row.Tag);
+                }
+                else if (row.Tag == null)
+                    return Reject(grid, status, row.Cells[2], "请调整权重、设置固定位置或勾选待重学。");
+            }
+            return true;
+        }
+
+        private static bool Reject(DataGridView grid, Label status, DataGridViewCell cell, string reason)
+        {
+            grid.CurrentCell = cell;
+            grid.Focus();
+            status.Text = "第 " + (cell.RowIndex + 1) + " 行 · " + reason;
+            return false;
         }
     }
 

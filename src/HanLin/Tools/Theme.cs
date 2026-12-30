@@ -179,6 +179,7 @@ namespace HanLin.Tools
             PerformLayout();
         }
         internal new bool Focus() { return input.Focus(); }
+        internal void SelectAll() { input.SelectAll(); }
 
         protected override void OnLayout(LayoutEventArgs e)
         {
