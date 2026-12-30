@@ -113,6 +113,21 @@ namespace HanLin.Tools
             {
                 Render(window, Path.Combine(directory, "rules.png"));
                 var grid = window.Body.Controls.OfType<TableLayoutPanel>().Single().Controls.OfType<DataGridView>().Single();
+                var search = grid.Parent.Controls.OfType<TableLayoutPanel>()
+                    .SelectMany(panel => panel.Controls.OfType<InkField>()).Single();
+                search.Text = " XX ";
+                Check(grid.CurrentCell.RowIndex == 2 && grid.Rows.Count == 4, "find code and retain all rows");
+                search.Text = "把";
+                Check(grid.CurrentCell.RowIndex == 1, "find candidate");
+                grid.CurrentCell = grid[2, 1];
+                grid.BeginEdit(true);
+                var input = (TextBox)grid.EditingControl;
+                input.Text = "57";
+                var escape = Message.Create(input.Handle, 0x100, (IntPtr)Keys.Escape, IntPtr.Zero);
+                input.PreProcessMessage(ref escape);
+                Check(!window.IsDisposed && !grid.IsCurrentCellInEditMode && (string)grid[2, 1].Value == "0" &&
+                    search.Text == "把", "Escape cancels only the active weight edit");
+                search.Text = "";
                 int index = grid.Rows.Add("ba", "八", "", "3", false);
                 var row = grid.Rows[index];
                 var lines = new System.Collections.Generic.List<string>();
@@ -129,6 +144,11 @@ namespace HanLin.Tools
                 lines.Clear();
                 Check(CandidateRulesWindow.CollectRules(grid, lines, status) && lines.Contains("ba\t八\t-7\t0"),
                     "weight alone cancels relearning without pinning");
+                grid.Rows.Add("jiu", "九", "9", "0", false);
+                grid.Rows.Add("shi", "十", "10", "0", false);
+                grid.Sort(grid.Columns["weight"], System.ComponentModel.ListSortDirection.Descending);
+                Check((string)grid[2, 0].Value == "10" && (string)grid[2, grid.Rows.Count - 2].Value == "-7",
+                    "sort signed candidate weights numerically");
             }
         }
 
