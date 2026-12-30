@@ -30,6 +30,12 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE)
 add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
 
+# Installed TSF filenames contain the DLL hash. A fresh link of unchanged
+# native code should not create another DLL that running applications retain.
+if(MSVC)
+  add_link_options($<$<CONFIG:Release>:/Brepro>)
+endif()
+
 function(hanlin_native target)
   target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/permissive->)
@@ -66,8 +72,14 @@ if(HANLIN_BUILD_HOST)
     shlwapi shell32 ole32 uuid gdiplus d2d1 dwrite
     dwmapi comctl32 gdi32 imm32 usp10 bcrypt)
 
-  find_program(HANLIN_CSC csc.exe PATHS "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319"
+  find_program(HANLIN_CSC csc.exe PATHS
+    "$ENV{VSINSTALLDIR}/MSBuild/Current/Bin/Roslyn"
+    "$ENV{SystemRoot}/Microsoft.NET/Framework64/v4.0.30319"
     NO_DEFAULT_PATH REQUIRED)
+  # C++-only installations can still use the .NET Framework compiler.
+  if(HANLIN_CSC MATCHES "/Roslyn/")
+    set(tools_compiler_options /deterministic+)
+  endif()
   set(tools "${CMAKE_CURRENT_SOURCE_DIR}/Tools")
   configure_file("${tools}/AssemblyInfo.cs.in" HanLinToolsAssemblyInfo.cs @ONLY)
   set(tools_sources "${tools}/HostActions.cs" "${tools}/Program.cs" "${tools}/Theme.cs" "${tools}/StatsWindow.cs" "${tools}/HoverTips.cs" "${tools}/SettingsViewport.cs"
@@ -89,7 +101,7 @@ if(HANLIN_BUILD_HOST)
     list(APPEND tools_native_sources "${native}")
   endforeach()
   add_custom_command(OUTPUT "${tools_exe}" "${tools_exe}.config"
-    COMMAND "${HANLIN_CSC}" /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64
+    COMMAND "${HANLIN_CSC}" /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 ${tools_compiler_options}
       "${tools_references}" "/win32icon:${tools_icon}" "/win32manifest:${tools}/HanLinTools.manifest"
       "/resource:${tools_stats_layout_native},HanLin.Tools.StatsWindow.xaml"
       "/out:${tools_exe}" ${tools_native_sources}
