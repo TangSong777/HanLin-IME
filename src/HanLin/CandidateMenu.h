@@ -24,6 +24,7 @@ class CandidateMenu {
   LRESULT Handle(UINT message, WPARAM word, LPARAM data);
   void Paint();
   void Place();
+  void ShowPins(bool show);
   void MeasureHeader();
   RECT ItemRect(int index) const;
   int Hit(int x, int y) const;
@@ -51,6 +52,7 @@ class CandidateMenu {
   int hover_ = -1;
   int pressed_ = -1;
   bool pins_ = false;
+  bool dark_ = false;
   std::function<void(unsigned)> on_select_;
 };
 

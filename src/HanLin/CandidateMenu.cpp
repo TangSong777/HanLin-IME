@@ -93,6 +93,11 @@ void CandidateMenu::Show(HWND panel, POINT anchor, size_t index,
     Close();
     return;
   }
+  DWORD light = 1;
+  DWORD size = sizeof(light);
+  dark_ = RegGetValueW(HKEY_CURRENT_USER,
+      L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+      L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && !light;
   MeasureHeader();
   Place();
   if (window_) SetTimer(window_, 1, 25, nullptr);
@@ -157,12 +162,21 @@ void CandidateMenu::Place() {
     const auto before = anchor - Scale(3) - extent;
     return std::clamp(after + extent <= high ? after : before, low, std::max(low, high - extent));
   };
-  const int x = position(anchor_.x, width, work.left, work.right);
-  const int y = position(anchor_.y, height, work.top, work.bottom);
+  // The shorter pin grid must not flip across the pointer at a screen edge.
+  RECT current{};
+  const bool keep_origin = pins_ && GetWindowRect(window_, &current);
+  const int x = keep_origin ? current.left : position(anchor_.x, width, work.left, work.right);
+  const int y = keep_origin ? current.top : position(anchor_.y, height, work.top, work.bottom);
   if (auto region = CreateRoundRectRgn(0, 0, width + 1, height + 1, Scale(12), Scale(12)))
     if (!SetWindowRgn(window_, region, FALSE)) DeleteObject(region);
   SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
   InvalidateRect(window_, nullptr, FALSE);
+}
+
+void CandidateMenu::ShowPins(bool show) {
+  pins_ = show;
+  hover_ = pressed_ = -1;
+  Place();
 }
 
 RECT CandidateMenu::ItemRect(int index) const {
@@ -212,11 +226,15 @@ void CandidateMenu::Paint() {
   HIGHCONTRASTW contrast{sizeof(contrast)};
   const bool high = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
                     (contrast.dwFlags & HCF_HIGHCONTRASTON);
-  const COLORREF paper = high ? GetSysColor(COLOR_MENU) : RGB(255, 252, 249);
-  const COLORREF border = high ? GetSysColor(COLOR_MENUTEXT) : RGB(225, 210, 203);
-  const COLORREF ink = high ? GetSysColor(COLOR_MENUTEXT) : RGB(56, 46, 43);
-  const COLORREF muted = high ? ink : RGB(116, 99, 93);
-  const COLORREF accent = high ? ink : RGB(147, 68, 77);
+  const COLORREF paper = high ? GetSysColor(COLOR_MENU) :
+      dark_ ? RGB(34, 29, 26) : RGB(255, 252, 249);
+  const COLORREF ink = high ? GetSysColor(COLOR_MENUTEXT) :
+      dark_ ? RGB(242, 234, 228) : RGB(60, 60, 60);
+  const COLORREF border = high ? ink : dark_ ? RGB(74, 60, 54) : RGB(226, 223, 221);
+  const COLORREF muted = high ? ink : dark_ ? RGB(181, 164, 156) : RGB(115, 100, 96);
+  const COLORREF accent = high ? ink : dark_ ? RGB(240, 154, 153) : RGB(147, 68, 77);
+  const COLORREF hover = dark_ ? RGB(52, 41, 35) : RGB(249, 224, 222);
+  const COLORREF press = dark_ ? RGB(66, 50, 44) : RGB(245, 209, 207);
   SetDCPenColor(dc, border);
   SetDCBrushColor(dc, paper);
   FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -256,7 +274,7 @@ void CandidateMenu::Paint() {
   for (int i = 0; i < (pins_ ? 10 : ActionCount()); ++i) {
     auto item = ItemRect(i);
     if (i == hover_) {
-      SetDCBrushColor(dc, high ? GetSysColor(COLOR_HIGHLIGHT) : RGB(249, 224, 222));
+      SetDCBrushColor(dc, high ? GetSysColor(COLOR_HIGHLIGHT) : i == pressed_ ? press : hover);
       RoundRect(dc, item.left, item.top, item.right, item.bottom, Scale(8), Scale(8));
     }
     const auto color = high && i == hover_ ? GetSysColor(COLOR_HIGHLIGHTTEXT) :
@@ -319,22 +337,30 @@ LRESULT CandidateMenu::Handle(UINT message, WPARAM word, LPARAM data) {
       }
       return 0;
     }
+    case WM_CANCELMODE:
+    case WM_CAPTURECHANGED:
     case WM_MOUSELEAVE:
       hover_ = pressed_ = -1;
       InvalidateRect(window_, nullptr, FALSE);
       return 0;
+    case WM_RBUTTONUP:
+      if (pins_) ShowPins(false);
+      else Close();
+      return 0;
     case WM_LBUTTONDOWN:
-      pressed_ = Hit(GET_X_LPARAM(data), GET_Y_LPARAM(data));
+      pressed_ = hover_ = Hit(GET_X_LPARAM(data), GET_Y_LPARAM(data));
+      InvalidateRect(window_, nullptr, FALSE);
       return 0;
     case WM_LBUTTONUP: {
       const int index = Hit(GET_X_LPARAM(data), GET_Y_LPARAM(data));
-      if (std::exchange(pressed_, -1) != index || index < 0) return 0;
+      if (std::exchange(pressed_, -1) != index || index < 0) {
+        InvalidateRect(window_, nullptr, FALSE);
+        return 0;
+      }
       const auto* actions = kActions + (kActionCount - ActionCount());
       const unsigned action = pins_ ? 10 + index : actions[index].command;
       if (action == 5 || (pins_ && index == 0)) {
-        pins_ = !pins_;
-        hover_ = -1;
-        Place();
+        ShowPins(!pins_);
         return 0;
       }
       auto select = std::move(on_select_);
