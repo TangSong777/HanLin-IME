@@ -18,6 +18,8 @@ class CandidateMenu {
   void Update(const State& state);
   void Show(HWND panel, POINT anchor, size_t index, std::function<void(unsigned)> on_select);
   void Close();
+  void CheckForeground();
+  void WatchOutsideClicks();
 
  private:
   static LRESULT CALLBACK WindowProc(HWND, UINT, WPARAM, LPARAM);
@@ -53,6 +55,7 @@ class CandidateMenu {
   int pressed_ = -1;
   bool pins_ = false;
   bool dark_ = false;
+  bool watching_clicks_ = false;
   std::function<void(unsigned)> on_select_;
 };
 

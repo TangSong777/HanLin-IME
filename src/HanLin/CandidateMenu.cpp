@@ -27,6 +27,35 @@ constexpr int kRow = 30;
 constexpr int kPadding = 5;
 constexpr int kInset = 16;
 constexpr UINT kDetailFormat = DT_WORDBREAK | DT_NOPREFIX | DT_NOFULLWIDTHCHARBREAK;
+
+// The panel cannot capture the mouse without taking focus from the editor.
+// Observe button presses only while the menu exists. Leave any existing raw
+// mouse target in this process alone and never suppress normal mouse messages.
+bool SetClickTarget(HWND window, bool enable) {
+  UINT count = 0;
+  if (GetRegisteredRawInputDevices(nullptr, &count, sizeof(RAWINPUTDEVICE)) != 0) return false;
+  std::vector<RAWINPUTDEVICE> targets(count);
+  if (count && GetRegisteredRawInputDevices(targets.data(), &count, sizeof(RAWINPUTDEVICE)) != targets.size())
+    return false;
+  const auto current = std::find_if(targets.begin(), targets.end(), [](const RAWINPUTDEVICE& device) {
+    return device.usUsagePage == 1 && device.usUsage == 2;
+  });
+  if (enable && current != targets.end()) return false;
+  if (!enable && (current == targets.end() || current->hwndTarget != window)) return false;
+  const DWORD flags = enable ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+  RAWINPUTDEVICE mouse{1, 2, flags, enable ? window : nullptr};
+  return RegisterRawInputDevices(&mouse, 1, sizeof(mouse)) != FALSE;
+}
+
+bool IsButtonPress(LPARAM data) {
+  RAWINPUT input{};
+  UINT size = sizeof(input);
+  if (GetRawInputData(reinterpret_cast<HRAWINPUT>(data), RID_INPUT, &input, &size,
+                      sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) return false;
+  constexpr USHORT buttons = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
+                            RI_MOUSE_MIDDLE_BUTTON_DOWN;
+  return input.header.dwType == RIM_TYPEMOUSE && (input.data.mouse.usButtonFlags & buttons);
+}
 }  // namespace
 
 CandidateMenu::~CandidateMenu() { Close(); }
@@ -100,7 +129,16 @@ void CandidateMenu::Show(HWND panel, POINT anchor, size_t index,
       L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && !light;
   MeasureHeader();
   Place();
-  if (window_) SetTimer(window_, 1, 25, nullptr);
+}
+
+// Only the standalone host can opt in. An embedded panel must never alter
+// the editor process's raw input registrations.
+void CandidateMenu::WatchOutsideClicks() {
+  if (window_ && !watching_clicks_) watching_clicks_ = SetClickTarget(window_, true);
+}
+
+void CandidateMenu::CheckForeground() {
+  if (window_ && foreground_ != GetForegroundWindow()) Close();
 }
 
 void CandidateMenu::Close() {
@@ -142,7 +180,10 @@ void CandidateMenu::MeasureHeader() {
     fit(entry.detail);
     RECT bounds{0, 0, width_ - 2 * Scale(kInset), 0};
     DrawTextW(dc, entry.detail.c_str(), -1, &bounds, kDetailFormat | DT_CALCRECT);
-    detail_height_ = bounds.bottom + Scale(6);
+    TEXTMETRICW metrics{};
+    GetTextMetricsW(dc, &metrics);
+    const int line = metrics.tmHeight > 0 ? metrics.tmHeight : Scale(16);
+    detail_height_ = std::min<int>(bounds.bottom, 3 * line) + Scale(6);
   }
   SelectObject(dc, original);
   ReleaseDC(window_, dc);
@@ -154,9 +195,13 @@ void CandidateMenu::Place() {
     Close();
     return;
   }
-  const int width = width_;
-  const int height = ItemRect(pins_ ? 9 : ActionCount() - 1).bottom + Scale(kPadding);
   const auto& work = info.rcWork;
+  width_ = std::min<int>(width_, work.right - work.left);
+  const int width = width_;
+  // On short work areas preserve all commands before allocating space to hints.
+  const int required = ItemRect(ActionCount() - 1).bottom + Scale(kPadding) - detail_height_;
+  if (!pins_ && required + detail_height_ > work.bottom - work.top) detail_height_ = 0;
+  const int height = ItemRect(pins_ ? 9 : ActionCount() - 1).bottom + Scale(kPadding);
   const auto position = [this](int anchor, int extent, int low, int high) {
     const auto after = anchor + Scale(3);
     const auto before = anchor - Scale(3) - extent;
@@ -260,7 +305,7 @@ void CandidateMenu::Paint() {
   }
   if (detail_height_) {
     RECT detail{inset, y + Scale(3), rect.right - inset, y + detail_height_};
-    DrawTextW(dc, entry.detail.c_str(), -1, &detail, kDetailFormat);
+    DrawTextW(dc, entry.detail.c_str(), -1, &detail, kDetailFormat | DT_END_ELLIPSIS | DT_EDITCONTROL);
   }
   divider(HeaderHeight());
   if (!pins_) {
@@ -308,6 +353,7 @@ LRESULT CALLBACK CandidateMenu::WindowProc(HWND hwnd, UINT message, WPARAM word,
   }
   auto menu = reinterpret_cast<CandidateMenu*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   if (message == WM_NCDESTROY && menu) {
+    if (std::exchange(menu->watching_clicks_, false)) SetClickTarget(hwnd, false);
     menu->window_ = nullptr;
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
     return DefWindowProcW(hwnd, message, word, data);
@@ -352,6 +398,8 @@ LRESULT CandidateMenu::Handle(UINT message, WPARAM word, LPARAM data) {
       InvalidateRect(window_, nullptr, FALSE);
       return 0;
     case WM_LBUTTONUP: {
+      CheckForeground();
+      if (!window_) return 0;
       const int index = Hit(GET_X_LPARAM(data), GET_Y_LPARAM(data));
       if (std::exchange(pressed_, -1) != index || index < 0) {
         InvalidateRect(window_, nullptr, FALSE);
@@ -368,16 +416,23 @@ LRESULT CandidateMenu::Handle(UINT message, WPARAM word, LPARAM data) {
       if (select) select(action);
       return 0;
     }
-    case WM_TIMER: {
-      POINT point{};
-      RECT bounds{};
-      GetCursorPos(&point);
-      GetWindowRect(window_, &bounds);
-      const bool clicked = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000;
-      if (GetForegroundWindow() != foreground_ || (GetAsyncKeyState(VK_ESCAPE) & 0x8000) ||
-          (clicked && !PtInRect(&bounds, point))) Close();
-      return 0;
+    case WM_INPUT: {
+      const bool press = IsButtonPress(data);
+      const auto result = DefWindowProcW(window_, message, word, data);
+      if (press) {
+        const auto location = GetMessagePos();
+        const POINT point{GET_X_LPARAM(location), GET_Y_LPARAM(location)};
+        RECT bounds{};
+        if (!GetWindowRect(window_, &bounds) || !PtInRect(&bounds, point)) Close();
+      }
+      return result;
     }
+    case WM_ACTIVATEAPP:
+      if (!word) Close();
+      return 0;
+    case WM_DISPLAYCHANGE:
+      Close();
+      return 0;
   }
   return DefWindowProcW(window_, message, word, data);
 }

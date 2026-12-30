@@ -120,6 +120,11 @@ LRESULT CALLBACK InlinePanel::Proc(HWND window, UINT msg, WPARAM word, LPARAM da
     case WM_NCDESTROY: self->window_ = nullptr; break;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND: return 1;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_CANCELMODE:
+      self->menu_.Close();
+      return 0;
     case WM_MOUSEWHEEL: self->Post(Command::Page, GET_WHEEL_DELTA_WPARAM(word) > 0); return 0;
     case WM_MOUSELEAVE:
       self->hover_ = -1;

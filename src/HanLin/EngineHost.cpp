@@ -479,6 +479,11 @@ class PopupRenderer {
     SetEvent(changed_);
   }
 
+  void ForegroundChanged() {
+    std::lock_guard lock(mutex_);
+    if (visible_) SetEvent(changed_);
+  }
+
   void Submit(const State& state, HWND target, RECT caret, int flags, bool dirty) {
     Frame next{state, target, caret, flags, dirty};
     std::lock_guard lock(mutex_);
@@ -516,6 +521,7 @@ class PopupRenderer {
           surface.ui_.style() = *style;
           surface.ui_.Refresh();
         }
+        surface.candidate_menu_.CheckForeground();
         if (frame) surface.Present(*frame);
       }
       MSG message{};
@@ -569,6 +575,7 @@ class PopupRenderer {
           PostMessageW(target, kCandidateAction, revision, MAKELPARAM(
               static_cast<WORD>(Command::CandidatePreference), static_cast<WORD>(index | (action << 8))));
       });
+      candidate_menu_.WatchOutsideClicks();
     }
 
     void Present(const Frame& frame) {
@@ -1485,12 +1492,14 @@ class EngineHost {
   }
 
  public:
-  static void CALLBACK CaretLocationEvent(HWINEVENTHOOK, DWORD, HWND source,
+  static void CALLBACK CaretLocationEvent(HWINEVENTHOOK, DWORD event, HWND source,
                                           LONG, LONG, DWORD, DWORD) {
     // Out-of-context hooks run on the installing thread. Keep nonstandard
     // caret object IDs, but only queue a single read of the latest position.
     auto host = active_host_;
-    if (!host || !source || host->caret_pending_ || !host->mode_ui_.IsCountingDown()) return;
+    if (!host || !source) return;
+    if (event == EVENT_SYSTEM_FOREGROUND) host->popup_.ForegroundChanged();
+    if (host->caret_pending_ || !host->mode_ui_.IsCountingDown()) return;
     host->caret_pending_ = PostMessageW(host->window_, kCaretLocationChanged, 0, 0) != FALSE;
   }
 
