@@ -565,7 +565,11 @@ class TextService final : public ITfTextInputProcessorEx,
     if (!key.symbol) return S_OK;
     if (context != context_.Get() || (detached_target_ && detached_target_ != key.detached_target))
       AttachContext(context);
-    if (!EnsureSession()) return S_OK;
+    if (StageStartupKey(context, key, eaten)) return S_OK;
+    if (!EnsureSession()) {
+      if (!startup_keys_.empty()) ScheduleStartupFlush();
+      return S_OK;
+    }
     if (token_) StopFocusWarmup();
     const bool shift = key.symbol == XK_Shift_L || key.symbol == XK_Shift_R;
     if (key.detached_target || (shift && !composing_)) {
@@ -582,10 +586,147 @@ class TextService final : public ITfTextInputProcessorEx,
         [this, context, key, shift, eaten, generation = generation_](TfEditCookie cookie) {
           if (context != context_.Get() || generation != generation_) return S_OK;
           State state;
+          if (!ApplyStartupKeys(context, cookie) || generation != generation_) return S_OK;
           if (!SendKey(key, shift, state, cookie)) return S_OK;
           return Accept(context, cookie, std::move(state), eaten);
         });
     return S_OK;
+  }
+
+  // A cold start can outlive the first several keystrokes. Keep unsent
+  // spelling local to this focus generation, never in the transport queue.
+  bool StageStartupKey(ITfContext* context, Key key, BOOL* eaten) {
+    if (token_ || !warmup_wait_ || !context || key.detached_target ||
+        WaitForSingleObject(warmup_event_, 0) != WAIT_TIMEOUT) return false;
+    const bool shift = key.symbol == XK_Shift_L || key.symbol == XK_Shift_R;
+    if ((key.modifiers & kRelease) && !shift) return true;
+    const bool letter = !key.modifiers && key.symbol >= 'a' && key.symbol <= 'z';
+    if (startup_keys_.empty()) {
+      if (composing_) return false;
+      if (shift) {
+        profile_pending_ = true;
+        UpdateMode(!ascii_);
+        *eaten = TRUE;
+        return true;
+      }
+      if (!letter || ascii_) return false;
+    }
+
+    RequestEdit(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
+        [this, context, key, shift, eaten, generation = generation_](TfEditCookie cookie) {
+          if (generation != generation_ || context != context_.Get()) return S_OK;
+          if (!startup_keys_.empty() && !CheckStartupAnchor(context, cookie)) return S_OK;
+          const bool back = key.symbol == XK_BackSpace;
+          const bool cancel = key.symbol == XK_Escape || (back && (key.modifiers & kControl));
+          const bool enter = key.symbol == XK_Return || key.symbol == XK_KP_Enter;
+          const bool printable = !key.modifiers && key.symbol >= 32 && key.symbol <= 126 &&
+                                 startup_keys_.size() < kSnapshotBytes;
+          if (cancel || (!back && !printable)) {
+            // Match commit_code on Shift. Leave other navigation keys to the
+            // editor after releasing the pending text at its original caret.
+            State result;
+            result.handled = cancel || enter || shift;
+            result.ascii = shift;
+            if (shift) profile_pending_ = true;
+            auto raw = std::exchange(startup_keys_, {});
+            if (!cancel) result.commit = std::move(raw);
+            return Accept(context, cookie, std::move(result), eaten);
+          }
+          auto spelling = startup_keys_;
+          if (back) {
+            if (spelling.empty()) return S_OK;
+            spelling.pop_back();
+          } else {
+            spelling.push_back(static_cast<wchar_t>(key.symbol));
+          }
+          State preview;
+          preview.composing = !spelling.empty();
+          preview.preedit = spelling;
+          preview.caret = static_cast<uint32_t>(spelling.size());
+          const auto result = ApplyComposition(context, cookie, preview);
+          if (FAILED(result) || generation != generation_) return result;
+          if (startup_keys_.empty() && warmup_wait_) {
+            // A missing host releases literal text. Normal completion is
+            // signalled by the same readiness event as focus warmup.
+            LARGE_INTEGER limit{};
+            limit.QuadPart = -8LL * 1000 * 10000;
+            FILETIME deadline{limit.LowPart, static_cast<DWORD>(limit.HighPart)};
+            SetThreadpoolWait(warmup_wait_, warmup_event_, &deadline);
+          }
+          startup_keys_ = std::move(spelling);
+          preedit_ = std::move(preview.preedit);
+          composing_ = preview.composing;
+          *eaten = TRUE;
+          return S_OK;
+        });
+    return true;
+  }
+
+  bool CheckStartupAnchor(ITfContext* context, TfEditCookie cookie) {
+    const auto generation = generation_;
+    const auto composition = composition_;
+    auto range = popup_selection_;
+    const auto selection = Selection(context, cookie);
+    LONG left = 0, right = 0;
+    const bool matches = selection && TestContext(context) &&
+        (range || (composition && SUCCEEDED(composition->GetRange(&range)) &&
+                   ContainsPreedit(range.Get(), cookie, preedit_))) &&
+        SUCCEEDED(selection->CompareStart(cookie, range.Get(),
+            composition ? TF_ANCHOR_END : TF_ANCHOR_START, &left)) && left == 0 &&
+        SUCCEEDED(selection->CompareEnd(cookie, range.Get(), TF_ANCHOR_END, &right)) && right == 0;
+    if (generation != generation_ || context != context_.Get()) return false;
+    if (!matches) ResetInput(cookie);
+    return matches;
+  }
+
+  void ScheduleStartupFlush() {
+    auto flush = [this, keep = ComPtr<ITfTextInputProcessorEx>(this), current = context_,
+                  generation = generation_](TfEditCookie cookie) {
+      if (generation == generation_ && current.Get() == context_.Get())
+        ApplyStartupKeys(current.Get(), cookie);
+      return S_OK;
+    };
+    const auto result = RequestEdit(context_.Get(), client_, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, flush);
+    // A busy editor can decline an immediate lock. Request one deferred
+    // grant, without waiting on the editor thread or retrying an insertion.
+    if (FAILED(result) && !startup_keys_.empty())
+      RequestEdit(context_.Get(), client_, TF_ES_ASYNC | TF_ES_READWRITE, std::move(flush));
+  }
+
+  bool ApplyStartupKeys(ITfContext* context, TfEditCookie cookie) {
+    if (startup_keys_.empty()) return true;
+    if (!CheckStartupAnchor(context, cookie)) return false;
+    const auto generation = generation_;
+    auto pending = std::exchange(startup_keys_, {});
+    // Only the editor thread owns these keys. Keep completed words in order
+    // and expose one document change even if a slow host spans several words.
+    std::wstring committed;
+    size_t unconfirmed = 0;
+    const int feedback = (flags_ & TF_TMF_UIELEMENTENABLEDONLY) || !show_popup_;
+    State state;
+    for (size_t i = 0; i < pending.size(); ++i) {
+      state = {};
+      if (!token_ || profile_pending_ ||
+          SendOnce(Command::Key, {pending[i], 0, feedback}, state) != CallResult::Success) {
+        if (generation != generation_) return false;
+        // Never replay a dispatched key in another session. This document
+        // has not seen the unconfirmed suffix, so return it as literal text.
+        ResetSession(Command::Clear);
+        if (generation != generation_) return false;
+        state = {};
+        committed.append(pending, unconfirmed);
+        break;
+      }
+      if (generation != generation_) return false;
+      if (!state.handled && !state.composing && state.commit.empty())
+        state.commit.push_back(pending[i]);
+      if (!state.commit.empty()) {
+        committed += state.commit;
+        unconfirmed = i + 1;
+      }
+    }
+    state.commit = std::move(committed);
+    return SUCCEEDED(Accept(context, cookie, std::move(state))) && generation == generation_;
   }
 
   bool SendKey(Key key, bool shift, State& state, std::optional<TfEditCookie> cookie = {}) {
@@ -1101,8 +1242,17 @@ class TextService final : public ITfTextInputProcessorEx,
   void TransportReady(WPARAM id) {
     if (!warmup_wait_ || id != warmup_id_) return;
     StopFocusWarmup();
-    if (activation_ready_ && !composing_ && !detached_target_ && TestContext(context_.Get()))
-      WarmFocusedSession();
+    if (!activation_ready_ || detached_target_ || !TestContext(context_.Get())) {
+      if (!startup_keys_.empty()) ResetInput();
+      return;
+    }
+    if (startup_keys_.empty()) {
+      if (!composing_) WarmFocusedSession();
+      return;
+    }
+    const auto generation = generation_;
+    EnsureSession(false);
+    if (generation == generation_) ScheduleStartupFlush();
   }
 
   void SetMode(bool ascii) {
@@ -1118,6 +1268,7 @@ class TextService final : public ITfTextInputProcessorEx,
 
   void ResetInput(std::optional<TfEditCookie> cookie = {}) {
     ++generation_;
+    startup_keys_.clear();
     snapshot_.clear();
     shift_tap_.reset();
     composing_ = false;
@@ -1161,13 +1312,15 @@ class TextService final : public ITfTextInputProcessorEx,
 
   bool EnsureSession(bool wake_host = true, DWORD timeout_override = 0) {
     if (token_ && !profile_pending_) return true;
+    const bool desired_ascii = ascii_;
+    const std::array<int32_t, 6> mode{desired_ascii ? 1 : 0};
     State state;
     if (token_) {
       // A retained session can disagree with the language bar. Reset the
       // shared Rime mode before opening the key path, including after restart.
-      const auto result = Call(Command::SetAscii, {}, state, timeout_override);
+      const auto result = Call(Command::SetAscii, mode, state, timeout_override);
       if (result != CallResult::Success && result != CallResult::SessionRejected) return false;
-      if (result == CallResult::Success && (!state.handled || state.ascii)) return false;
+      if (result == CallResult::Success && (!state.handled || state.ascii != desired_ascii)) return false;
     }
     if (!token_) {
       Request request;
@@ -1177,9 +1330,9 @@ class TextService final : public ITfTextInputProcessorEx,
       if (!transport_.Call(request, state, wake_host, nullptr, timeout_override) || !state.session)
         return false;
       token_ = state.session;
-      if (profile_pending_ && state.ascii &&
-          (Call(Command::SetAscii, {}, state, timeout_override) != CallResult::Success ||
-           !state.handled || state.ascii)) return false;
+      if (profile_pending_ && state.ascii != desired_ascii &&
+          (Call(Command::SetAscii, mode, state, timeout_override) != CallResult::Success ||
+           !state.handled || state.ascii != desired_ascii)) return false;
     }
     profile_pending_ = false;
     UpdateMode(state.ascii);
@@ -1332,6 +1485,7 @@ class TextService final : public ITfTextInputProcessorEx,
   bool mode_read_pending_ = false;
   std::optional<POINT> last_tip_;
   InlinePanel panel_;
+  std::wstring startup_keys_;
   std::string spelling_;
   std::wstring snapshot_;
   uint64_t applied_revision_ = 0;

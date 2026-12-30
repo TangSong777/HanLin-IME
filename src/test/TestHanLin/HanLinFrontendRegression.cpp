@@ -28,7 +28,8 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   HRESULT STDMETHODCALLTYPE AdviseSink(REFIID, IUnknown* sink, DWORD) override { return sink->QueryInterface(IID_PPV_ARGS(&sink_)); }
   HRESULT STDMETHODCALLTYPE UnadviseSink(IUnknown*) override { sink_.Reset(); return S_OK; }
   HRESULT STDMETHODCALLTYPE RequestLock(DWORD lock, HRESULT* result) override {
-    if (reject_write_lock && (lock & TS_LF_READWRITE) == TS_LF_READWRITE) {
+    if ((reject_write_lock || reject_next_write) && (lock & TS_LF_READWRITE) == TS_LF_READWRITE) {
+      reject_next_write = false;
       *result = TS_E_SYNCHRONOUS;
       return S_OK;
     }
@@ -157,6 +158,7 @@ class Store final : public ITextStoreACP, public ITfContextOwnerCompositionSink 
   int starts = 0;
   int ends = 0;
   bool reject_write_lock = false;
+  bool reject_next_write = false;
   int rejects_remaining = 0;
   bool fail_after_write = false;
   bool defer_insert = false;
@@ -516,7 +518,8 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
     if (FAILED(conversion->SetValue(client, &mode))) return false;
   }
   if (!CheckResult(service->ActivateEx(test_manager.Get(), client,
-      ((tray && !menu_request) || placement_probe) ? 0 : TF_TMF_UIELEMENTENABLEDONLY), "activate test TIP")) return false;
+      ((tray && !menu_request) || placement_probe || startup_mode == L"--cold-popup" ||
+       startup_mode == L"--cold-offline") ? 0 : TF_TMF_UIELEMENTENABLEDONLY), "activate test TIP")) return false;
 
   if (tray) {
     ComPtr<ITfLangBarItemMgr> bar;
@@ -620,6 +623,46 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
     if (startup_mode == L"--reconnect")
       complete = complete && SUCCEEDED(service.As(&profile)) &&
           SUCCEEDED(profile->OnActivated(kTip, kProfile, FALSE));
+    const bool offline = startup_mode == L"--cold-offline";
+    const bool popup = startup_mode == L"--cold-popup";
+    const bool series = startup_mode == L"--cold-series";
+    const bool staged = startup_mode == L"--cold-edit" || popup || series || offline;
+    std::wstring prefix;
+    if (staged) {
+      // The launcher cannot start the engine until these edits have returned.
+      complete = complete && keys_for("MA") && key(VK_ESCAPE) && store->text.empty() &&
+          keys_for("NIHAO") && send_key(VK_BACK, {VK_CONTROL}).eaten && store->text.empty() &&
+          keys_for("MA") && SUCCEEDED(keys->OnSetFocus(FALSE)) &&
+          SUCCEEDED(keys->OnSetFocus(TRUE)) && store->text.empty();
+      if (popup && complete) {
+        auto tap = [&] {
+          return !send_key(VK_LSHIFT, {VK_SHIFT, VK_LSHIFT}, false, 0, true).tested &&
+              send_key(VK_LSHIFT, {}, true).eaten;
+        };
+        prefix = L"abc";
+        complete = keys_for("ABC") && tap() && store->text == prefix &&
+            !send_key('N', {}).tested && tap() && keys_for("MA");
+        store->SelectRange(0, 0);
+        store->SelectRange(3, 3);
+        complete = complete && !send_key(VK_SPACE, {}).tested && store->text == prefix;
+      } else if (!offline && !series && complete) {
+        // A refresh can replace a preedit without moving the caret.
+        complete = key('N') && store->text == L"n";
+        if (complete) store->RefreshLastCharacter(L'你');
+        prefix = L"你";
+        complete = complete && key(VK_ESCAPE, false, false) && store->text == prefix &&
+            keys_for("MA") && key(VK_RETURN) && store->text == prefix + L"ma";
+        prefix += L"ma";
+      }
+      if (series) {
+        complete = complete && keys_for("NIHAO NIHAO1NIHAO1NIHAO") && key(VK_OEM_COMMA) && key('1');
+      } else {
+        complete = complete && keys_for("NIX") && key(VK_BACK) && keys_for("HAO1") && key(VK_BACK) && key('1');
+      }
+      if (popup || offline) complete = complete && store->text == prefix;
+      if (series || offline) store->reject_next_write = true;
+      complete = Check(complete, "cold edit accepts input and cancels stale text before host startup");
+    }
     complete = SetEvent(cold_start) && complete;
     if (resume) complete = complete && WaitForSingleObject(resume, 8000) == WAIT_OBJECT_0;
     if (complete && profile)
@@ -644,12 +687,30 @@ bool TestTextService(HMODULE library, bool tray, bool menu_request, bool placeme
       }
       complete = Check(warmed, "focus opens a session after the host starts, before any keyboard event");
     }
-    const auto expected = mid ? L"你好请帮我打开这个文件" : resume ? L"你好你好" : L"你好";
-    complete = complete && keys_for(mid ? "N1" : "NIHAO1") && store->text == expected;
+    const auto expected = prefix + (offline ? L"nihao1" : series ? L"你好你好你好你好，" :
+                                    mid ? L"你好请帮我打开这个文件" : resume ? L"你好你好" : L"你好");
+    complete = complete && (staged || keys_for(mid ? "N1" : "NIHAO1"));
+    if (complete && !resume && !focus_warmup && store->text != expected) {
+      // Deliver the readiness notification just like a real TSF editor.
+      const auto deadline = GetTickCount64() + (offline ? 10500 : 8000);
+      while (store->text != expected) {
+        const auto now = GetTickCount64();
+        if (now >= deadline || MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(deadline - now),
+                QS_ALLINPUT, MWMO_INPUTAVAILABLE) != WAIT_OBJECT_0) break;
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+      }
+    }
+    complete = complete && store->text == expected && !store->reject_next_write;
+    if (complete && staged && !offline)
+      complete = keys_for("NIHAO1") && store->text == expected + L"你好";
+    if (!complete) std::printf("cold result length=%zu, expected before repeat=%zu\n",
+                               store->text.size(), expected.size());
     service->Deactivate();
     document->Pop(TF_POPF_ALL);
     manager->Deactivate();
-    return Check(complete, mid ? "in-flight spelling survives restart without repeating the previous commit" :
+    return Check(complete, offline ? "unavailable host returns literal input once" :
+                           mid ? "in-flight spelling survives restart without repeating the previous commit" :
                                  "first spelling survives delayed host startup and commits once");
   }
   auto host_key = [&](UINT vk, std::initializer_list<UINT> held = {}, bool release = false,
@@ -1047,13 +1108,14 @@ int wmain(int argc, wchar_t** argv) {
   const bool warmup = option == L"--focus-warmup";
   const bool reconnect = argc == 5 && (option == L"--mid-spelling" ||
       option == L"--idle-restart" || option == L"--reconnect");
-  const bool cold = reconnect || (argc == 4 && (option == L"--cold-start" || warmup));
+  const bool cold = reconnect || (argc == 4 && (option == L"--cold-start" || option == L"--cold-edit" ||
+      option == L"--cold-popup" || option == L"--cold-series" || option == L"--cold-offline" || warmup));
   const bool menu_request = option == L"--tray-init";
   const bool placement = option == L"--placement" || option == L"--overlay";
   const bool tray = option == L"--tray" || menu_request;
   if (argc != 2 && !(argc == 3 && (burst || tray || placement)) && !cold) {
     std::fputs("Usage: HanLinFrontendRegression.exe <HanLinTip.dll> "
-               "[--relearn | --burst | --stress | --tray | --tray-init | --placement | --overlay | --cold-start <event> | --focus-warmup <event> | --reconnect <pause> <resume> | --idle-restart <pause> <resume> | --mid-spelling <pause> <resume>]\n"
+               "[--relearn | --burst | --stress | --tray | --tray-init | --placement | --overlay | --cold-start <event> | --cold-edit <event> | --cold-popup <event> | --cold-series <event> | --cold-offline <event> | --focus-warmup <event> | --reconnect <pause> <resume> | --idle-restart <pause> <resume> | --mid-spelling <pause> <resume>]\n"
                "Start HanLinHost with an isolated --user-data before running this probe.\n", stderr);
     return 2;
   }
