@@ -2,7 +2,7 @@
 
 当前稳定版本 `2.3.1`
 
-最后更新于 2026-12-29
+最后更新于 2027-01-01
 
 日常改动在 `snapshot` 分支验证后记在下方，写明内容、涉及文件、验证结果与用户影响。发版时对照提交和本账本，把条目汇总到 [CHANGELOG](CHANGELOG.md) 和 Release 说明。正式版本从通过验收的快进提交创建。
 - 2026-12-30 · 性能与隐私 · `rime-config/lua/hanlin_candidate_rules.lua` 为空规则快速通路，按已命中的加权候选收缩待处理排序范围，减少长候选流重复计算。`src/include/WeaselUtility.h` 的诊断信息改用函数名，避免把构建机绝对路径写入日志。隔离输入法回归、v2/v3 通信探针、x64/x86 压力测试和候选权重对照均通过。
@@ -13,3 +13,4 @@
 - 2026-12-30 · 词库与候选偏好 · `Windows.cs`、`Theme.cs` 缓存当前快照的稳定排序，数值权重按大小排列，默认和旧格式放在末尾。补齐 Ctrl+F、上下键、回车、Esc 和清空按钮。只填固定位置或权重也可保存，冲突定位到具体单元格，保留旧记录、待重学和并发检查。同步 `README.md`、`ToolsRegression.cs`。隔离界面与键盘回归通过，1.2 万条词表按权重排序后连续筛选中位耗时从 17.44 降至 1.60 毫秒。
 - 2026-12-30 · 可重复构建 · `src/HanLin/CMakeLists.txt` 让 MSVC Release 原生链接可复现，优先使用随 Visual Studio 提供的 Roslyn 确定性编译管理工具，保留 .NET Framework 编译器回退。修复仅链接时间变化就生成新版本化 TSF 文件名的问题。相同源码与工具链在三个独立路径分别构建，含启用及禁用回归的组合，六项组件实物与清单 SHA-256 全部一致。Roslyn 和系统编译器的管理工具回归均通过。
 - 2026-12-30 · 候选偏好 · 从 `Windows.cs` 提取 `CandidateRulesWindow.cs` 并登记到 `CMakeLists.txt`。支持按候选或编码循环查找、数值排序和 Ctrl+S 保存全表。Esc 依次撤销当前编辑和清空搜索。保留未匹配规则、重学记录及并发写入检查。同步 `README.md`、`ToolsRegression.cs`。Windows 隔离窗口 29 项检查连续四轮通过，4,004 条规则四轮构造及显示合计中位数从 269 降至 132.5 毫秒。
+- 2027-01-01 · 设置与键盘 · `CMakeLists.txt` 引入 HanLin-Base `7db363b` 的 `Tools/HanLinBase.g.cs`。`Windows.cs` 和 `SettingsViewport.cs` 共用尺寸、间距和焦点线宽。分类栏保留一个 Tab 入口，支持首尾定位及跳过禁用项，窄窗保留可点击区域，滚动跟随焦点。更新 `README.md`。隔离设置 32 项、工具回归与 x64/x86 构建通过。

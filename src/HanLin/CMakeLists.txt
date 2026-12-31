@@ -83,7 +83,7 @@ if(HANLIN_BUILD_HOST)
   set(tools "${CMAKE_CURRENT_SOURCE_DIR}/Tools")
   configure_file("${tools}/AssemblyInfo.cs.in" HanLinToolsAssemblyInfo.cs @ONLY)
   set(tools_sources "${tools}/HostActions.cs" "${tools}/Program.cs" "${tools}/Theme.cs" "${tools}/StatsWindow.cs" "${tools}/HoverTips.cs" "${tools}/SettingsViewport.cs"
-    "${tools}/CandidateRulesWindow.cs"
+    "${tools}/CandidateRulesWindow.cs" "${tools}/HanLinBase.g.cs"
     "${tools}/TrayMenu.cs" "${tools}/SyncWindow.cs" "${tools}/TypingStats.cs" "${tools}/Windows.cs" "${tools}/WordStore.cs"
     "${tools}/CorrectionSettings.cs" "${tools}/ToolWindowOutline.cs" "${tools}/UiPreferences.cs")
   set(tools_exe "${CMAKE_CURRENT_BINARY_DIR}/HanLinTools.exe")

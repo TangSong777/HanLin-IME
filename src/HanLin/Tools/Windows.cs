@@ -8,6 +8,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using HanLin.Base;
 
 namespace HanLin.Tools
 {
@@ -389,21 +390,23 @@ namespace HanLin.Tools
     {
         private readonly SettingsTabs tabs = new SettingsTabs { Dock = DockStyle.Fill, Margin = Padding.Empty };
 
-        internal SettingsWindow(HostActions host, Screen screen = null) : base("设置", new Size(600, 454))
+        internal SettingsWindow(HostActions host, Screen screen = null)
+            : base("设置", new Size(Metrics.SizeSettingsW, Metrics.SizeSettingsH))
         {
             Text = "寒淋输入法 · 设置";
             var work = (screen ?? Screen.FromPoint(Cursor.Position)).WorkingArea;
             StartPosition = FormStartPosition.Manual;
             Location = work.Location;
             Body.Padding = Padding.Empty;
-            var layout = Theme.Layout(1, 0, 59);
+            const int footerHeight = Metrics.SizeStroke + Metrics.SpaceRow + Metrics.SizeButtonH + Metrics.SpaceMd;
+            var layout = Theme.Layout(1, 0, footerHeight);
             var content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Workspace,
-                Padding = new Padding(20, 12, 20, 0), Margin = Padding.Empty };
+                Padding = new Padding(Metrics.SpaceGutter, Metrics.SpaceMd, Metrics.SpaceGutter, 0), Margin = Padding.Empty };
             content.Controls.Add(tabs);
             layout.Controls.Add(content, 0, 0);
-            var footerShell = Theme.Layout(1, 1, 1, 36);
+            var footerShell = Theme.Layout(1, Metrics.SizeStroke, 1, Metrics.SizeButtonH);
             footerShell.RowStyles[1].Height = 0;
-            footerShell.Padding = new Padding(20, 10, 20, 12);
+            footerShell.Padding = new Padding(Metrics.SpaceGutter, Metrics.SpaceRow, Metrics.SpaceGutter, Metrics.SpaceMd);
             footerShell.BackColor = Theme.Paper;
             footerShell.Controls.Add(new Panel { Dock = DockStyle.Fill, BackColor = Theme.Line, Margin = Padding.Empty }, 0, 0);
             var saveError = Theme.Label("", Theme.Small, Theme.Alert);
@@ -564,9 +567,9 @@ namespace HanLin.Tools
 
             var footer = Theme.Layout(4, 0);
             footer.ColumnStyles[0] = new ColumnStyle(SizeType.Percent, 100);
-            footer.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, 84);
-            footer.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, 8);
-            footer.ColumnStyles[3] = new ColumnStyle(SizeType.Absolute, 84);
+            footer.ColumnStyles[1] = new ColumnStyle(SizeType.Absolute, Metrics.SizeButtonW);
+            footer.ColumnStyles[2] = new ColumnStyle(SizeType.Absolute, Metrics.SpaceSm);
+            footer.ColumnStyles[3] = new ColumnStyle(SizeType.Absolute, Metrics.SizeButtonW);
             var cancel = new InkButton("取消") { Margin = Padding.Empty };
             cancel.Click += (sender, args) => Close();
             var save = new InkButton("保存", true) { Margin = Padding.Empty };
@@ -585,7 +588,7 @@ namespace HanLin.Tools
                     saveError.Text = "无法保存设置。请检查数据文件夹的权限或占用，再试一次。";
                     Tips.Add(saveError, error.Message);
                     footerShell.RowStyles[1].Height = Theme.Scale(38, DeviceDpi);
-                    layout.RowStyles[1].Height = Theme.Scale(97, DeviceDpi);
+                    layout.RowStyles[1].Height = Theme.Scale(footerHeight + 38, DeviceDpi);
                     saveError.Visible = true;
                 }
             };
@@ -598,7 +601,7 @@ namespace HanLin.Tools
             Body.Controls.Add(layout);
             Load += (sender, args) =>
             {
-                int margin = Theme.Scale(24, DeviceDpi);
+                int margin = Theme.Scale(Metrics.SpaceXl, DeviceDpi);
                 int width = Math.Min(Width, Math.Max(1, work.Width - margin));
                 int height = Math.Min(Height, Math.Max(1, work.Height - margin));
                 Bounds = new Rectangle(work.X + (work.Width - width) / 2,
@@ -609,9 +612,7 @@ namespace HanLin.Tools
 
         protected override bool ProcessCmdKey(ref Message msg, Keys key)
         {
-            if (key != (Keys.Control | Keys.Tab) && key != (Keys.Control | Keys.Shift | Keys.Tab))
-                return base.ProcessCmdKey(ref msg, key);
-            return tabs.SelectAdjacent((key & Keys.Shift) != 0 ? -1 : 1);
+            return tabs.Navigate(key) || base.ProcessCmdKey(ref msg, key);
         }
 
         private static TableLayoutPanel Group(string name, out SettingsCard card, params float[] rows)
@@ -623,14 +624,14 @@ namespace HanLin.Tools
 
         private static void AddSection(SettingsTabs tabs, string title, params SettingsCard[] cards)
         {
-            var rows = cards.Select(card => (float)card.LayoutHeight + 10).ToArray();
+            var rows = cards.Select(card => (float)card.LayoutHeight + Metrics.SpaceRow).ToArray();
             var fields = Theme.Layout(1, rows);
             fields.BackColor = Theme.Workspace;
-            fields.Padding = new Padding(0, 12, 4, 2);
+            fields.Padding = new Padding(0, Metrics.SpaceMd, Metrics.SpaceXs, Metrics.SpaceXxs);
             fields.Height = (int)rows.Sum() + fields.Padding.Vertical;
             for (int i = 0; i < cards.Length; ++i)
             {
-                cards[i].Margin = new Padding(0, 0, 0, 10);
+                cards[i].Margin = new Padding(0, 0, 0, Metrics.SpaceRow);
                 fields.Controls.Add(cards[i], 0, i);
             }
             tabs.AddPage(title, new SettingsViewport(fields) { BackColor = Theme.Workspace });
@@ -658,23 +659,26 @@ namespace HanLin.Tools
 
         private sealed class SettingsTabs : Panel
         {
+            internal const int TabBottom = Metrics.SpaceXs + Metrics.SizeStroke;
             private readonly FlowLayoutPanel bar = new FlowLayoutPanel {
-                Dock = DockStyle.Top, Height = 37, WrapContents = false,
+                Dock = DockStyle.Top, Height = Metrics.SizeTabH + TabBottom, WrapContents = false, TabIndex = 0,
                 BackColor = Theme.Workspace, AccessibleName = "设置分类", AccessibleRole = AccessibleRole.PageTabList
             };
-            private readonly Panel pages = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Workspace };
+            private readonly Panel pages = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Workspace, TabIndex = 1 };
 
             internal SettingsTabs()
             {
                 Controls.Add(pages);
-                Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Edge });
+                Controls.Add(new Panel { Dock = DockStyle.Top, Height = Metrics.SizeStroke, BackColor = Theme.Edge, TabIndex = 2 });
                 Controls.Add(bar);
                 bar.SizeChanged += (sender, args) => FitTabWidths();
             }
 
             internal void AddPage(string title, Control page)
             {
-                var chip = new SettingTab(title);
+                var chip = new SettingTab(title) { TabIndex = bar.Controls.Count };
+                page.AccessibleName = title;
+                page.AccessibleRole = AccessibleRole.PropertyPage;
                 bar.Controls.Add(chip);
                 page.Visible = false;
                 pages.Controls.Add(page);
@@ -691,7 +695,7 @@ namespace HanLin.Tools
                 int count = bar.Controls.Count;
                 if (count == 0 || bar.ClientSize.Width == 0) return;
                 int slot = bar.ClientSize.Width / count;
-                int preferred = Theme.Scale(72, bar.DeviceDpi);
+                int preferred = Theme.Scale(Metrics.SizeTabW, bar.DeviceDpi);
                 foreach (Control tab in bar.Controls)
                     tab.Width = Math.Max(1, Math.Min(preferred, slot - tab.Margin.Horizontal));
             }
@@ -702,14 +706,30 @@ namespace HanLin.Tools
                 if (tab != null) tab.Focus();
             }
 
-            internal bool SelectAdjacent(int step)
+            internal bool Navigate(Keys key)
             {
-                var choices = bar.Controls.OfType<SettingTab>().ToArray();
+                // Keep field editing and scrollbar navigation local to the current page.
+                if (key == (Keys.Control | Keys.Tab)) key = Keys.Right;
+                else if (key == (Keys.Control | Keys.Shift | Keys.Tab)) key = Keys.Left;
+                else
+                {
+                    if (key != Keys.Left && key != Keys.Right && key != Keys.Home && key != Keys.End)
+                        return false;
+                    if (!bar.ContainsFocus) return false;
+                }
+
+                var choices = bar.Controls.OfType<SettingTab>().Where(tab => tab.CanSelect).ToArray();
                 if (choices.Length == 0) return false;
-                int current = Array.FindIndex(choices, tab => tab.Checked);
-                var next = choices[(current + choices.Length + step) % choices.Length];
-                next.Checked = true;
-                next.Focus();
+                int index = Array.FindIndex(choices, tab => tab.Checked);
+                switch (key)
+                {
+                    case Keys.Home: index = 0; break;
+                    case Keys.End: index = choices.Length - 1; break;
+                    case Keys.Left: index = index <= 0 ? choices.Length - 1 : index - 1; break;
+                    case Keys.Right: index = (index + 1) % choices.Length; break;
+                }
+                choices[index].Checked = true;
+                choices[index].Focus();
                 return true;
             }
         }
@@ -724,9 +744,9 @@ namespace HanLin.Tools
                 Text = AccessibleName = title;
                 AccessibleRole = AccessibleRole.PageTab;
                 Appearance = System.Windows.Forms.Appearance.Button;
-                Width = 72;
-                Height = 32;
-                Margin = new Padding(0, 0, 4, 5);
+                Width = Metrics.SizeTabW;
+                Height = Metrics.SizeTabH;
+                Margin = new Padding(0, 0, Metrics.SpaceXs, SettingsTabs.TabBottom);
                 FlatStyle = FlatStyle.Flat;
                 Cursor = Cursors.Hand;
                 SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
@@ -737,7 +757,17 @@ namespace HanLin.Tools
 
             protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hover = true; Invalidate(); }
             protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hover = false; pressed = false; Invalidate(); }
-            protected override void OnMouseDown(MouseEventArgs e) { base.OnMouseDown(e); pressed = true; Invalidate(); }
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                pressed = e.Button == MouseButtons.Left;
+                Invalidate();
+            }
+            protected override void OnMouseCaptureChanged(EventArgs e)
+            {
+                base.OnMouseCaptureChanged(e);
+                if (!Capture && pressed) { pressed = false; Invalidate(); }
+            }
             protected override void OnMouseUp(MouseEventArgs e) { base.OnMouseUp(e); pressed = false; Invalidate(); }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -747,15 +777,17 @@ namespace HanLin.Tools
                 var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
                 if (bounds.Width <= 0 || bounds.Height <= 0) return;
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                Color background = pressed ? Theme.Press : Checked ? Theme.Tint : hover ? Theme.Hover : Theme.Workspace;
-                using (var chip = Theme.Rounded(bounds, Theme.Scale(7, DeviceDpi)))
+                Color background = !Enabled ? Theme.Workspace : pressed ? Theme.Press :
+                    Checked ? Theme.Tint : hover ? Theme.Hover : Theme.Workspace;
+                using (var chip = Theme.Rounded(bounds, Theme.Scale(Metrics.RadiusButton, DeviceDpi)))
                 using (var fill = new SolidBrush(background))
-                using (var focus = new Pen(Theme.Alert))
+                using (var focus = new Pen(Theme.Alert, Theme.Scale(Metrics.SizeFocus, DeviceDpi)) { Alignment = PenAlignment.Inset })
                 {
                     graphics.FillPath(fill, chip);
                     if (Focused) graphics.DrawPath(focus, chip);
                 }
-                Color ink = Checked ? Theme.Alert : hover && SystemInformation.HighContrast ? Theme.AccentInk : Theme.Ink;
+                Color ink = !Enabled ? Theme.Muted : Checked ? Theme.Alert :
+                    hover && SystemInformation.HighContrast ? Theme.AccentInk : Theme.Ink;
                 TextRenderer.DrawText(graphics, Text, Theme.Body, bounds, ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }

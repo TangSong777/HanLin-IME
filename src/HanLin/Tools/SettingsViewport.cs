@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
+using HanLin.Base;
 
 namespace HanLin.Tools
 {
@@ -13,7 +14,9 @@ namespace HanLin.Tools
         {
             Dock = DockStyle.Fill;
             BackColor = Theme.Workspace;
-            Padding = new Padding(14, 10, 14, 12);
+            AccessibleName = title;
+            AccessibleRole = AccessibleRole.Grouping;
+            Padding = new Padding(Metrics.SpaceCard, Metrics.SpaceRow, Metrics.SpaceCard, Metrics.SpaceMd);
             Height = LayoutHeight = contentHeight + 26 + Padding.Vertical;
             SetStyle(ControlStyles.ResizeRedraw | ControlStyles.OptimizedDoubleBuffer, true);
             var layout = Theme.Layout(1, 26, 0);
@@ -28,7 +31,7 @@ namespace HanLin.Tools
             base.OnPaintBackground(e);
             if (Width < 2 || Height < 2) return;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var path = Theme.Rounded(new RectangleF(.5f, .5f, Width - 1f, Height - 1f), Theme.Scale(8, DeviceDpi)))
+            using (var path = Theme.Rounded(new RectangleF(.5f, .5f, Width - 1f, Height - 1f), Theme.Scale(Metrics.RadiusCard, DeviceDpi)))
             using (var fill = new SolidBrush(Theme.Paper))
             using (var edge = new Pen(Theme.Edge))
             {
@@ -67,31 +70,32 @@ namespace HanLin.Tools
             if (Width < 2 || Height < 2) return;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var row = new RectangleF(.5f, 1.5f, Width - 1, Math.Max(1, Height - 3));
-            using (var path = Theme.Rounded(row, Theme.Scale(5, DeviceDpi)))
+            using (var path = Theme.Rounded(row, Theme.Scale(Metrics.RadiusField, DeviceDpi)))
             using (var background = new SolidBrush(Theme.Tint))
-            using (var focus = new Pen(Theme.Alert))
+            using (var focus = new Pen(Theme.Alert, Theme.Scale(Metrics.SizeFocus, DeviceDpi)) { Alignment = PenAlignment.Inset })
             {
-                if (hover) g.FillPath(background, path);
+                if (Enabled && hover) g.FillPath(background, path);
                 if (Focused) g.DrawPath(focus, path);
             }
-            int size = Theme.Scale(16, DeviceDpi);
+            int size = Theme.Scale(Metrics.SizeCheck, DeviceDpi);
             int x = Theme.Scale(7, DeviceDpi), y = (Height - size) / 2;
-            using (var box = Theme.Rounded(new Rectangle(x, y, size, size), Theme.Scale(4, DeviceDpi)))
-            using (var fill = new SolidBrush(Checked ? Theme.Accent : Theme.Paper))
-            using (var edge = new Pen(Checked ? Theme.Accent : Theme.Muted))
+            Color checkColor = Enabled ? Theme.Accent : Theme.Muted;
+            using (var box = Theme.Rounded(new Rectangle(x, y, size, size), Theme.Scale(Metrics.RadiusCheck, DeviceDpi)))
+            using (var fill = new SolidBrush(Checked ? checkColor : Theme.Paper))
+            using (var edge = new Pen(Checked ? checkColor : Theme.Muted))
             {
                 g.FillPath(fill, box);
                 g.DrawPath(edge, box);
             }
             if (Checked)
             {
-                using (var mark = new Pen(Theme.AccentInk, Theme.Scale(2, DeviceDpi)) {
+                using (var mark = new Pen(Enabled ? Theme.AccentInk : Theme.Paper, Theme.Scale(2, DeviceDpi)) {
                     StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round
                 }) g.DrawLines(mark, new[] { new PointF(x + size * .24f, y + size * .52f),
                     new PointF(x + size * .43f, y + size * .7f), new PointF(x + size * .77f, y + size * .32f) });
             }
-            int left = x + size + Theme.Scale(8, DeviceDpi);
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(left, 0, Math.Max(0, Width - left), Height), Theme.Ink,
+            int left = x + size + Theme.Scale(Metrics.SpaceSm, DeviceDpi);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(left, 0, Math.Max(0, Width - left), Height), Enabled ? Theme.Ink : Theme.Muted,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
         }
     }
@@ -127,7 +131,7 @@ namespace HanLin.Tools
             if (rail == null) return;
             if (fitContentHeight)
                 content.Height = content.GetPreferredSize(new Size(Math.Max(1, ClientSize.Width), 0)).Height;
-            int width = MaximumOffset == 0 ? 0 : Theme.Scale(10, DeviceDpi);
+            int width = MaximumOffset == 0 ? 0 : Theme.Scale(Metrics.SizeScroll, DeviceDpi);
             var bounds = new Rectangle(0, 0, Math.Max(0, ClientSize.Width - width), ClientSize.Height);
             bool resized = clip.Size != bounds.Size;
             clip.Bounds = bounds;
